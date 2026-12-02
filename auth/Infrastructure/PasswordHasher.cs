@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 
-namespace api.Infrastructure;
+namespace MeowAuth.Infrastructure;
 
 /// <summary>
 /// 提供基于 PBKDF2 的密码哈希与验证功能。

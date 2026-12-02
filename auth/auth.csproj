@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <DocumentationFile>auth.xml</DocumentationFile>
+    <RootNamespace>MeowAuth</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 认证服务：只保留认证域需要的依赖，包版本与 api 对齐。 -->
+    <PackageReference Include="MailKit" Version="4.16.0" />
+    <PackageReference Include="MaxMind.Db" Version="5.3.0" />
+    <PackageReference Include="MimeKit" Version="4.16.0" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="9.0.0" />
+    <PackageReference Include="Pomelo.EntityFrameworkCore.MySql" Version="9.0.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.2" />
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="8.0.0" />
+    <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.1.2" />
+    <PackageReference Include="StackExchange.Redis" Version="2.10.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      邮件模板是纯静态资源，不复制大文件，直接链接 api 下的同一份模板；
+      构建 / 发布时复制到输出目录的 Resources/EmailTemplates，保持 EmailService 的读取路径不变。
+    -->
+    <Content Include="../api/Resources/EmailTemplates/**"
+             Link="Resources/EmailTemplates/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="bin\**\*.cs" />
+    <Compile Remove="obj\**\*.cs" />
+  </ItemGroup>
+
+</Project>

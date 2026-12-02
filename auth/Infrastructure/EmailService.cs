@@ -3,7 +3,7 @@ using System.Net.Mail;
 using System.Linq;
 using Microsoft.Extensions.Configuration;
 
-namespace api.Infrastructure;
+namespace MeowAuth.Infrastructure;
 
 /// <summary>
 /// 邮件发送服务接口。

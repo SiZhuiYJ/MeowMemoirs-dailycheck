@@ -1,7 +1,7 @@
 
 using System;
 
-namespace api.Models;
+namespace MeowAuth.Models;
 
 /// <summary>
 /// 用户注册请求参数。

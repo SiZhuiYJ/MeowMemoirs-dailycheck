@@ -6,7 +6,7 @@ using StackExchange.Redis;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace api.Infrastructure;
+namespace MeowAuth.Infrastructure;
 
 /// <summary>
 /// 发送验证码结果状态。

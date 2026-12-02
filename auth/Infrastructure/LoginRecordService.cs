@@ -4,12 +4,12 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using api.Data;
+using MeowAuth.Data;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
-namespace api.Infrastructure;
+namespace MeowAuth.Infrastructure;
 
 /// <summary>
 /// 登录记录服务接口：登录成功时确定「目标登录设备」并记录一次登录，登出 / 撤销时回填退出时间。
@@ -63,10 +63,10 @@ public interface ILoginRecordService
 }
 
 /// <summary>
-/// 基于 <see cref="DailyCheckDbContext"/> 与 <see cref="IGeoIpService"/> 的登录记录服务实现。
+/// 基于 <see cref="IdentityDbContext"/> 与 <see cref="IGeoIpService"/> 的登录记录服务实现。
 /// </summary>
 public sealed class LoginRecordService(
-    DailyCheckDbContext db,
+    IdentityDbContext db,
     IGeoIpService geoIpService,
     ILogger<LoginRecordService> logger) : ILoginRecordService
 {
@@ -76,7 +76,7 @@ public sealed class LoginRecordService(
     /// <summary>UA 指纹兜底时截取的 SHA256 hex 前 32 位。</summary>
     const int FallbackDeviceKeyHashLength = 32;
 
-    readonly DailyCheckDbContext _db = db;
+    readonly IdentityDbContext _db = db;
     readonly IGeoIpService _geoIpService = geoIpService;
     readonly ILogger<LoginRecordService> _logger = logger;
 

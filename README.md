@@ -2,30 +2,36 @@
 
 一个「每日打卡 + 好友聊天」的全栈应用：制定打卡计划、按日打卡并上传图片、查看打卡日历，同时内置好友关系与实时聊天（SignalR）。
 
-- **后端**：`.NET 10` Web API + Entity Framework Core（Pomelo MySQL）+ Redis + JWT + SignalR
+- **后端**：`.NET 10` Web API + Entity Framework Core（Pomelo MySQL）+ Redis + **RS256/JWKS 独立认证服务** + SignalR
 - **前端**：`Vue 3` + `TypeScript` + `Vite` + `Element Plus` + `Pinia`
 - **移动端**：`uni-app`（微信小程序）
-- **数据库**：`MySQL / MariaDB`，库名 `dailycheck`
+- **数据库**：`MySQL / MariaDB`，业务库 `dailycheck` + 身份库 `meow_identity`
 
 ---
 
 ## 目录结构
 
 ```
-├── api/                 # .NET 10 后端 API（主项目）
-│   ├── Controllers/     # Auth / Plans / Checkins / Files / Chat / Friends / Users / LoginRecords / Changelog / Schedule / Telemetry / Feedback
+├── api/                 # .NET 10 业务 API（主项目，5210）
+│   ├── Controllers/     # Plans / Checkins / Files / Chat / Friends / Users / Changelog / Schedule / Telemetry / Feedback
 │   ├── Data/            # EF Core 实体与 DbContext
 │   ├── Hubs/            # SignalR ChatHub（/hubs/chat）
-│   ├── Infrastructure/  # JWT、Redis 校验中间件、邮件、文件、密码哈希
+│   ├── Infrastructure/  # RS256 本地验签、Redis 撤销中间件、认证反代、文件
 │   ├── Models/          # 请求/响应 DTO
 │   ├── Resources/       # 邮件模板、IP 归属地离线数据（ipTo/）、更新日志 Markdown（changelog/）
 │   └── appsettings.json # 配置模板（占位符，见下方「配置」）
+├── auth/                # .NET 10 独立认证服务（5212 / auth.meowmemoirs.cn）
+│   ├── Controllers/     # /mm/auth/*、/mm/LoginRecords/*
+│   ├── Data/            # IdentityDbContext（meow_identity）
+│   ├── Infrastructure/  # RS256 签发、JWKS、验证码、邮件、微信、GeoIP、登录限流
+│   └── Shared/          # AuthConstants / MeowJwt / UserClaimsExtensions
 ├── web/                 # Vue 3 前端
 │   └── src/             # features / components / views / stores / libs
 ├── uni-app/             # uni-app 微信小程序端
 ├── sql/                 # 数据库脚本
 │   ├── 2026-11-04_schema_*.sql  # 建表（仅结构），按业务域分三个文件
 │   ├── 2026-10-2*_*.sql         # 增量迁移脚本（已初始化环境按序补跑）
+│   ├── identity/                # 身份表迁移/回滚/兼容视图脚本（meow_identity）
 │   ├── private/                 # 含真实数据的备份，本地留存，不入库
 │   └── legacy/                  # 早期 MySQL 8 导出，仅存档
 ├── tools/               # 开发脚本（建表/备份生成、埋点校验、GeoCN 数据拉取等）
@@ -37,6 +43,25 @@
 
 ---
 
+## 认证服务（2026-12-02 拆分）
+
+认证已从 api 拆成独立服务 `auth/`：
+
+- 生产：`api` 5210（业务 + 前端产物 + 认证代理）、`auth` 5212（RS256 签发 + JWKS），
+  `https://auth.meowmemoirs.cn` 由 Cloudflare Tunnel 直达 auth。
+- **前端 URL 不变**：`/mm/auth/*`、`/mm/LoginRecords/*` 仍打 `https://meowmemoirs.cn`，
+  由 api 同源反代到 5212；web / uni-app / 小程序都不需要改接口地址。
+- **JWT 为 RS256**（`kid=meow-auth-1`）：api 只读 `~/.config/notebook/auth_rsa_public.pem`
+  本地验签，业务请求不访问 auth；JWKS：`https://auth.meowmemoirs.cn/.well-known/jwks.json`。
+- **身份数据**：`users` / OAuth / 登录记录与设备 / 行为 / 黑名单在 `meow_identity`；
+  业务库 `dailycheck` 保留 `soft_delete_logs`，以及 6 个指向身份库的兼容视图
+  （Pomelo 9 不支持跨库 schema，api 靠视图保持原查询/JOIN）。
+- **旧 HS256 令牌已失效**：上线后需要重新登录一次。
+- 部署、配置、回滚与排错：[docs/认证拆分部署.md](docs/认证拆分部署.md)；
+  迁移脚本说明：[sql/identity/README.md](sql/identity/README.md)。
+
+---
+
 ## 环境要求
 
 | 组件 | 版本 |
@@ -45,6 +70,7 @@
 | Node.js | 20+（本项目在 26.x 上验证） |
 | MySQL / MariaDB | 8.0+ / 10.4+ |
 | Redis | 6+ |
+| RSA 密钥 | `~/.config/notebook/auth_rsa_private.pem` + `auth_rsa_public.pem`（RS256） |
 
 ---
 
@@ -90,6 +116,20 @@ mysql -u root dailycheck < sql/2026-11-20_feedback.sql
 mysql -u root dailycheck < sql/2026-11-21_timetable_templates.sql
 ```
 
+> **新环境还要初始化身份库**：上面的三个 schema 文件仍把 `users` 等建在
+> `dailycheck`。认证拆分后需要再执行一次身份迁移，把 6 张身份表搬到
+> `meow_identity` 并建兼容视图：
+>
+> ```bash
+> bash sql/identity/migrate.sh --apply
+> bash sql/identity/verify.sh
+> bash sql/identity/views.sh apply
+> ```
+>
+> 详见 [sql/identity/README.md](sql/identity/README.md) 与
+> [docs/认证拆分部署.md](docs/认证拆分部署.md)。生产环境升级按「备份 → 停机 →
+> 迁移 → 视图 → 发布 auth/api → 冒烟」执行。
+
 > 早期 MySQL 8 的导出已归档到 `sql/legacy/`，仅在考古时使用。导入 MariaDB 时注意两点：
 > 1. 全文替换 `utf8mb4_0900_ai_ci` → `utf8mb4_unicode_ci`（MariaDB 不支持前者）；
 > 2. 删除 `SET @@GLOBAL.GTID_PURGED=...` 一行（MariaDB 无此变量）。
@@ -105,14 +145,16 @@ mysql -u root dailycheck < sql/2026-11-21_timetable_templates.sql
 ```jsonc
 {
   "ConnectionStrings": { "Default": "server=127.0.0.1;database=dailycheck;charset=utf8;uid=root;pwd=CHANGE_ME_DB_PASSWORD;port=3306" },
-  "Jwt":        { "Key": "CHANGE_ME_TO_A_LONG_RANDOM_SECRET_AT_LEAST_32_CHARS" },
+  "Jwt":        { "Issuer": "https://auth.meowmemoirs.cn", "Audience": "MeowMemoirs",
+                  "PublicKeyPath": "CHANGE_ME_AUTH_RSA_PUBLIC_KEY_PATH", "KeyId": "meow-auth-1" },
+  "AuthService": { "BaseUrl": "http://127.0.0.1:5212" },
   "Wechat":     { "AppId": "CHANGE_ME_WECHAT_APPID", "AppSecret": "CHANGE_ME_WECHAT_APPSECRET" },
   "Smtp":       { "UserAccount": "CHANGE_ME_SMTP_ACCOUNT", "Password": "CHANGE_ME_SMTP_PASSWORD" },
   "Redis":      { "Enabled": true, "Configuration": "127.0.0.1:6379,password=CHANGE_ME_REDIS_PASSWORD,..." }
 }
 ```
 
-本地开发请把真实值写入 **`api/appsettings.Development.json`**（该文件已在 `.gitignore` 中忽略，不会入库），它会在 `Development` 环境下覆盖 `appsettings.json`。
+本地开发请把真实值写入 **`api/appsettings.Development.json`**（该文件已在 `.gitignore` 中忽略，不会入库），它会在 `Development` 环境下覆盖 `appsettings.json`。`auth/appsettings.json` 同样是占位符模板，开发时用环境变量或本地覆盖注入 `Jwt__PrivateKeyPath`、`Jwt__PublicKeyPath`、数据库/Redis/邮件等（模板默认 `Redis:Enabled=false`，冒烟可无 Redis 启动）。
 
 也可以直接用环境变量覆盖，无需改文件：
 
@@ -140,17 +182,30 @@ export Redis__Configuration='127.0.0.1:6379,password=<你的密码>,defaultDatab
 
 ### 4. 启动后端
 
+认证拆分后需要两个进程（生产由 runit 托管；开发可分别 `dotnet run`）：
+
 ```bash
+# 终端 1：auth（5212）
+cd auth
+dotnet restore && dotnet build
+ASPNETCORE_ENVIRONMENT=Development \
+  Kestrel__Endpoints__Http__Url=http://127.0.0.1:5212 \
+  Jwt__PrivateKeyPath="$HOME/.config/notebook/auth_rsa_private.pem" \
+  Jwt__PublicKeyPath="$HOME/.config/notebook/auth_rsa_public.pem" \
+  ConnectionStrings__Default='server=127.0.0.1;database=meow_identity;charset=utf8;uid=root;pwd=<密码>;port=3306' \
+  dotnet run
+
+# 终端 2：api（5210；业务 + 认证代理）
 cd api
-dotnet restore
-dotnet build
+dotnet restore && dotnet build
 ASPNETCORE_ENVIRONMENT=Development dotnet run
 ```
 
-- API 监听：`http://localhost:5210`（见 `appsettings.json` 的 `Kestrel` 节）
-- Swagger：`http://localhost:5210/swagger`
-- 路由前缀统一为 `/mm`，例如 `/mm/Auth/login-account`、`/mm/Plans`、`/mm/Checkins`
+- api：`http://localhost:5210`（见 `appsettings.json` 的 `Kestrel` 节）
+- auth：`http://localhost:5212`（`/healthz`、`/.well-known/jwks.json`、Swagger 仅 Development）
+- 路由前缀统一为 `/mm`：认证 `/mm/auth/*` 由 api 反代到 5212，业务 `/mm/Plans`、`/mm/Checkins` 等仍在 api
 - SignalR 中心：`/hubs/chat`
+- 开发环境用 `~/notebook-devstack.sh start dev` 会自动拉起 auth（runit 生产实例）与 api dev 5211。
 
 ### 5. 启动前端
 
@@ -203,8 +258,10 @@ npm run dev
 > 服务端也会用纯托管的 `Heic.NET` 兜底解码，统一落盘为 WebP（不依赖
 > libheif / ImageMagick 等原生库）。
 
-> **鉴权模型（双令牌）**
+> **鉴权模型（RS256 + 双令牌）**
 >
+> - **算法**：RS256（RSA 3072，`kid=meow-auth-1`），由 auth 服务签发；api/其它后端用
+>   `auth_rsa_public.pem` 本地验签，JWKS 见 `https://auth.meowmemoirs.cn/.well-known/jwks.json`。
 > - **短令牌 access（默认 30 分钟）**：用于所有业务接口；`typ=access`，带 `iat`。
 > - **长令牌 refresh（默认 7 天）**：**只能**用于 `POST /mm/Auth/refresh` 换新令牌；用它访问业务接口一律 401。
 > - **多端并存**：令牌不再与 Redis 中的单一副本做精确比对，手机 + 电脑可同时在线、各自刷新，互不顶掉。

@@ -5,15 +5,15 @@ using System.Net;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
-using api.Data;
-using api.Infrastructure;
-using api.Models;
+using MeowAuth.Data;
+using MeowAuth.Infrastructure;
+using MeowAuth.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
-namespace api.Controllers;
+namespace MeowAuth.Controllers;
 
 /// <summary>
 /// 登录记录相关接口（设备列表 + 最后活跃时间）。
@@ -28,9 +28,9 @@ namespace api.Controllers;
 [ApiController]
 [Route("mm/[controller]")]
 [Authorize]
-public class LoginRecordsController(DailyCheckDbContext db) : ControllerBase
+public class LoginRecordsController(IdentityDbContext db) : ControllerBase
 {
-    readonly DailyCheckDbContext _db = db;
+    readonly IdentityDbContext _db = db;
 
     /// <summary>
     /// 分页获取当前登录用户的登录设备列表（每台设备附带该设备最后一次登录记录）。

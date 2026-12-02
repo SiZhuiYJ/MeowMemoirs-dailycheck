@@ -2,16 +2,17 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
-using api.Data;
-using api.Infrastructure;
-using api.Models;
+using MeowAuth.Data;
+using MeowAuth.Infrastructure;
+using MeowAuth.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 
-namespace api.Controllers;
+namespace MeowAuth.Controllers;
 
 /// <summary>
 /// 认证相关接口，提供完整的用户身份验证和账户管理功能。
@@ -31,23 +32,25 @@ namespace api.Controllers;
 [ApiController]
 [Route("mm/[controller]")]
 public class AuthController(
-    DailyCheckDbContext db,
+    IdentityDbContext db,
     IConfiguration config,
     IJwtTokenService jwtTokenService,
     IVerificationCodeService verificationCodeService,
     IWechatAuthService wechatAuthService,
     ILoginRecordService loginRecordService,
     ILoginAttemptService loginAttemptService,
-    IConnectionMultiplexer? redis) : ControllerBase
+    IServiceProvider services) : ControllerBase
 {
-    readonly DailyCheckDbContext _db = db;
+    readonly IdentityDbContext _db = db;
     readonly IConfiguration _config = config;
     readonly IJwtTokenService _jwtTokenService = jwtTokenService;
     readonly IVerificationCodeService _verificationCodeService = verificationCodeService;
     readonly IWechatAuthService _wechatAuthService = wechatAuthService;
     readonly ILoginRecordService _loginRecordService = loginRecordService;
     readonly ILoginAttemptService _loginAttemptService = loginAttemptService;
-    readonly IDatabase? _redisDb = redis?.GetDatabase();
+    // Redis 是可选的：在构造时从容器惰性取出，避免「Redis:Enabled=false」时
+    // MVC 控制器激活（ActivatorUtilities）因工厂返回 null 而报「无法解析服务」。
+    readonly IDatabase? _redisDb = services.GetService<IConnectionMultiplexer>()?.GetDatabase();
 
     /// <summary>
     /// 用户注册接口，创建新账号并返回访问令牌和刷新令牌。
@@ -918,12 +921,13 @@ public class AuthController(
             DeletedAt = DateTime.UtcNow
         };
 
-        _db.SoftDeleteLogs.Add(log);
-
-        // 从Redis中删除用户的令牌
+        // soft_delete_logs 仍留在业务库 dailycheck，而身份库连接串指向 meow_identity；
+        // Pomelo 9 的 EF 查询 SQL 不支持 schema 限定，所以用显式跨库 INSERT 写入。
+        // 先保存用户软删除，再写日志：日志写失败时账号已注销（与原实现同为一致性弱保证）。
         await DeleteTokensFromRedis(userId);
 
         await _db.SaveChangesAsync(cancellationToken);
+        await _db.WriteSoftDeleteLogAsync(log, cancellationToken);
 
         // 注销等于全端下线：标记该用户全部未退出的登录记录。
         await _loginRecordService.MarkLoggedOutAsync(userId, null);

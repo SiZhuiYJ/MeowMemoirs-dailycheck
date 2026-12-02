@@ -3,6 +3,13 @@
 > 更新时间：2026-12-02  
 > 服务基路径：`/mm`  
 > 认证方式：`Authorization: Bearer <access_token>`（标记匿名的接口除外）
+>
+> **认证拆分（2026-12-02）**：`/mm/auth/*`、`/mm/LoginRecords/*` 由独立认证服务
+> `https://auth.meowmemoirs.cn`（手机源站 5212）处理；前端仍打原域名，api 会
+> 同源反代。JWT 已从 HS256 切换为 **RS256**（`kid=meow-auth-1`，issuer
+> `https://auth.meowmemoirs.cn`），api/其它后端用公钥本地验签；公钥发布在
+> `https://auth.meowmemoirs.cn/.well-known/jwks.json`。旧 HS256 令牌全部失效，
+> 上线后需重新登录一次。部署/回滚见 [docs/认证拆分部署.md](docs/认证拆分部署.md)。
 
 ---
 

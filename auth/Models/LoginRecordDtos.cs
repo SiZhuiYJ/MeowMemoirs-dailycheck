@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace api.Models;
+namespace MeowAuth.Models;
 
 /// <summary>
 /// 登录记录分页响应：一台设备一行，展示该设备最后一次登录记录；计数均为设备数。

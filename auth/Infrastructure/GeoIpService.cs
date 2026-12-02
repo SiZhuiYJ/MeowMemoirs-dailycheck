@@ -7,7 +7,7 @@ using MaxMind.Db;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
-namespace api.Infrastructure;
+namespace MeowAuth.Infrastructure;
 
 /// <summary>
 /// GeoIP 归属地类型。

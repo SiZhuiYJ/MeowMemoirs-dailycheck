@@ -10,6 +10,7 @@ using SixLabors.ImageSharp;
 using StackExchange.Redis;
 using System;
 using System.IO.Compression;
+using System.Net;
 using System.Text;
 
 
@@ -130,24 +131,8 @@ builder.Services.AddSwaggerGen(opt =>
 });
 #endregion
 
-#region jwt配置
-builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection("Jwt"));
-builder.Services.AddScoped<IJwtTokenService, JwtTokenService>();
-builder.Services.Configure<WechatOptions>(builder.Configuration.GetSection("Wechat"));
-builder.Services.AddHttpClient<IWechatAuthService, WechatAuthService>(client =>
-{
-    client.BaseAddress = new Uri("https://api.weixin.qq.com/");
-    client.Timeout = TimeSpan.FromSeconds(10);
-});
-#endregion
-
-#region 缓存与验证码服务配置
-builder.Services.AddMemoryCache();
-builder.Services.AddScoped<IEmailService, EmailService>();
-builder.Services.AddScoped<IVerificationCodeService, VerificationCodeService>();
-// 登录失败计数 / 锁定（防暴力破解）：Redis 优先，内存兜底。
-builder.Services.AddSingleton<ILoginAttemptService, LoginAttemptService>();
-
+#region Redis 配置
+// 业务接口的令牌撤销判定仍走 Redis（账号级 / 设备级），与 auth 服务共用同一实例。
 builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
 {
     var configuration = sp.GetRequiredService<IConfiguration>();
@@ -164,14 +149,29 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
 });
 #endregion
 
-#region 文件服务配置
-builder.Services.AddScoped<IFileService, LocalFileService>();
+#region 认证服务代理配置
+// 认证已拆到独立进程（auth/，默认 http://127.0.0.1:5212）。
+// api 只代理 /mm/auth 与 /mm/LoginRecords 两类路径；业务接口仍由本进程处理，
+// JWT 由 api 用 auth 的公钥在本地验签，不会逐请求回调 auth。
+builder.Services.AddHttpClient(AuthServiceProxyMiddleware.HttpClientName, client =>
+{
+    var authBaseUrl = builder.Configuration["AuthService:BaseUrl"] ?? "http://127.0.0.1:5212";
+    client.BaseAddress = new Uri(authBaseUrl.TrimEnd('/') + "/");
+    client.Timeout = TimeSpan.FromSeconds(60);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+{
+    // 代理必须透明：不要自动跟随重定向，也不要自动解压（否则响应头对不上）。
+    AllowAutoRedirect = false,
+    AutomaticDecompression = DecompressionMethods.None
+});
 #endregion
 
-#region 登录记录与 GeoIP 服务配置
-// GeoCN 离线库在进程内加载一次（Reader 线程安全）；登录记录服务随请求作用域使用 DbContext。
-builder.Services.AddSingleton<IGeoIpService, GeoIpService>();
-builder.Services.AddScoped<ILoginRecordService, LoginRecordService>();
+#region 缓存
+builder.Services.AddMemoryCache();
+#endregion
+
+#region 文件服务配置
+builder.Services.AddScoped<IFileService, LocalFileService>();
 #endregion
 
 #region 更新日志服务配置
@@ -241,6 +241,11 @@ app.UseCors("MyCors");
 #endregion
 
 app.UseMiddleware<GlobalExceptionMiddleware>();
+
+// 认证路径（/mm/auth、/mm/LoginRecords）转发到独立 auth 服务；
+// 必须放在 Redis 撤销中间件之前：认证接口自己处理令牌（登录/刷新/登出不受 api 撤销判定影响）。
+app.UseMiddleware<AuthServiceProxyMiddleware>();
+
 app.UseMiddleware<RedisTokenValidationMiddleware>();
 
 #region 配置HTTP请求管道
