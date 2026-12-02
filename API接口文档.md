@@ -1,6 +1,6 @@
 # DailyCheck API 接口文档（按最新控制器同步）
 
-> 更新时间：2026-11-20  
+> 更新时间：2026-12-02  
 > 服务基路径：`/mm`  
 > 认证方式：`Authorization: Bearer <access_token>`（标记匿名的接口除外）
 
@@ -25,6 +25,14 @@
 | POST | `/wechat/register` | 微信注册 |
 | POST | `/wechat/login` | 微信登录（仅已注册） |
 | POST | `/wechat/login-auto` | 微信一键登录（自动注册或登录） |
+
+> **登录限流（429）**：`/login`、`/login-account` 失败会按「账号 + 客户端 IP」计数；
+> 同一账号 15 分钟内失败 5 次后返回 `429 Too Many Requests`，响应头带 `Retry-After`（秒），
+> 响应体 `{"code":"login_rate_limited","message":"登录尝试过于频繁，请稍后再试"}`。
+> 阈值可在 `Security:LoginAttempts` 配置段调整；登录成功后账号维度计数清零（IP 维度保留）。
+>
+> **验证码尝试上限**：同一枚邮箱验证码连续输错 5 次即作废（需重新发送），
+> 可通过 `Email:MaxVerifyAttempts` 调整；发送新验证码会重置该计数。
 
 ### 1.2 需认证接口
 

@@ -21,7 +21,7 @@
             • Redis集成：令牌状态管理、会话控制
             </remarks>
         </member>
-        <member name="M:api.Controllers.AuthController.#ctor(api.Data.DailyCheckDbContext,Microsoft.Extensions.Configuration.IConfiguration,api.Infrastructure.IJwtTokenService,api.Infrastructure.IVerificationCodeService,api.Infrastructure.IWechatAuthService,api.Infrastructure.ILoginRecordService,StackExchange.Redis.IConnectionMultiplexer)">
+        <member name="M:api.Controllers.AuthController.#ctor(api.Data.DailyCheckDbContext,Microsoft.Extensions.Configuration.IConfiguration,api.Infrastructure.IJwtTokenService,api.Infrastructure.IVerificationCodeService,api.Infrastructure.IWechatAuthService,api.Infrastructure.ILoginRecordService,api.Infrastructure.ILoginAttemptService,StackExchange.Redis.IConnectionMultiplexer)">
             <summary>
             认证相关接口，提供完整的用户身份验证和账户管理功能。
             支持多种登录方式（邮箱密码、账号密码、邮箱验证码），实现双Token单点登录机制。
@@ -578,6 +578,13 @@
             <response code="200">账号名可用</response>
             <response code="400">账号名为空</response>
             <response code="409">账号名已被占用</response>
+        </member>
+        <member name="M:api.Controllers.AuthController.LoginRateLimited(System.TimeSpan)">
+            <summary>
+            登录尝试被限流时的统一响应（429 + Retry-After）。
+            </summary>
+            <param name="retryAfter">建议等待时间。</param>
+            <returns>429 响应。</returns>
         </member>
         <member name="M:api.Controllers.AuthController.GetCurrentSessionId">
             <summary>
@@ -4550,6 +4557,92 @@
             <param name="tokenType">令牌类型：access 或 refresh。</param>
             <returns>序列化后的 JWT 字符串。</returns>
         </member>
+        <member name="T:api.Infrastructure.LoginRateLimitResult">
+            <summary>
+            登录限流检查结果。
+            </summary>
+            <param name="IsAllowed">是否允许继续尝试登录。</param>
+            <param name="RetryAfter">被限流时建议的等待时间；允许时为零。</param>
+        </member>
+        <member name="M:api.Infrastructure.LoginRateLimitResult.#ctor(System.Boolean,System.TimeSpan)">
+            <summary>
+            登录限流检查结果。
+            </summary>
+            <param name="IsAllowed">是否允许继续尝试登录。</param>
+            <param name="RetryAfter">被限流时建议的等待时间；允许时为零。</param>
+        </member>
+        <member name="P:api.Infrastructure.LoginRateLimitResult.IsAllowed">
+            <summary>是否允许继续尝试登录。</summary>
+        </member>
+        <member name="P:api.Infrastructure.LoginRateLimitResult.RetryAfter">
+            <summary>被限流时建议的等待时间；允许时为零。</summary>
+        </member>
+        <member name="P:api.Infrastructure.LoginRateLimitResult.Allowed">
+            <summary>允许继续尝试。</summary>
+        </member>
+        <member name="M:api.Infrastructure.LoginRateLimitResult.Blocked(System.TimeSpan)">
+            <summary>创建一条「被限流」结果。</summary>
+            <param name="retryAfter">建议等待时间。</param>
+            <returns>限流结果。</returns>
+        </member>
+        <member name="T:api.Infrastructure.ILoginAttemptService">
+            <summary>
+            登录失败计数与锁定服务（防暴力破解）。
+            同时按「账号」和「客户端 IP」两个维度计数：
+            账号维度防止针对单个账号的密码喷洒，IP 维度防止同一来源批量尝试。
+            Redis 可用时计数落 Redis（多实例/重启后仍有效），否则退回进程内 IMemoryCache。
+            </summary>
+        </member>
+        <member name="M:api.Infrastructure.ILoginAttemptService.CheckAsync(System.String,System.String,System.Threading.CancellationToken)">
+            <summary>
+            检查当前账号 / IP 是否已被锁定。
+            </summary>
+            <param name="account">登录账号（邮箱或用户名，可为原始大小写）。</param>
+            <param name="clientIp">客户端真实 IP；未知时传 null。</param>
+            <param name="cancellationToken">取消标记。</param>
+            <returns>是否允许继续尝试，以及被限流时的等待时间。</returns>
+        </member>
+        <member name="M:api.Infrastructure.ILoginAttemptService.RecordFailureAsync(System.String,System.String,System.Threading.CancellationToken)">
+            <summary>
+            记录一次登录失败（账号与 IP 各 +1）。
+            </summary>
+            <param name="account">登录账号。</param>
+            <param name="clientIp">客户端真实 IP；未知时传 null。</param>
+            <param name="cancellationToken">取消标记。</param>
+        </member>
+        <member name="M:api.Infrastructure.ILoginAttemptService.ResetAccountAsync(System.String,System.Threading.CancellationToken)">
+            <summary>
+            登录成功后清空账号维度的失败计数（IP 维度保留，避免被用来绕过限流）。
+            </summary>
+            <param name="account">登录账号。</param>
+            <param name="cancellationToken">取消标记。</param>
+        </member>
+        <member name="T:api.Infrastructure.LoginAttemptService">
+            <summary>
+            <see cref="T:api.Infrastructure.ILoginAttemptService"/> 的默认实现：Redis 优先、内存兜底。
+            计数窗口与阈值通过 <c>Security:LoginAttempts</c> 配置段覆盖。
+            </summary>
+        </member>
+        <member name="M:api.Infrastructure.LoginAttemptService.#ctor(Microsoft.Extensions.Configuration.IConfiguration,Microsoft.Extensions.Caching.Memory.IMemoryCache,StackExchange.Redis.IConnectionMultiplexer)">
+            <summary>
+            初始化登录限流服务。
+            </summary>
+            <param name="configuration">应用配置。</param>
+            <param name="memoryCache">Redis 不可用时的内存缓存。</param>
+            <param name="redis">可选的 Redis 连接。</param>
+        </member>
+        <member name="M:api.Infrastructure.LoginAttemptService.CheckAsync(System.String,System.String,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="M:api.Infrastructure.LoginAttemptService.RecordFailureAsync(System.String,System.String,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="M:api.Infrastructure.LoginAttemptService.ResetAccountAsync(System.String,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="M:api.Infrastructure.LoginAttemptService.Hash(System.String)">
+            <summary>对 key 做短哈希：避免把邮箱 / IP 明文写进 Redis key。</summary>
+        </member>
         <member name="T:api.Infrastructure.ILoginRecordService">
             <summary>
             登录记录服务接口：登录成功时确定「目标登录设备」并记录一次登录，登出 / 撤销时回填退出时间。
@@ -4685,6 +4778,17 @@
             确保访问令牌在Redis中仍然有效，避免JWT过期时间与Redis状态不一致的问题
             </summary>
         </member>
+        <member name="F:api.Infrastructure.RedisTokenValidationMiddleware.DefaultAnonymousPaths">
+            <summary>未配置 <c>Auth:AnonymousPaths</c> 时默认放行的匿名端点。</summary>
+        </member>
+        <member name="M:api.Infrastructure.RedisTokenValidationMiddleware.#ctor(Microsoft.AspNetCore.Http.RequestDelegate,StackExchange.Redis.IConnectionMultiplexer,Microsoft.Extensions.Configuration.IConfiguration)">
+            <summary>
+            初始化中间件。
+            </summary>
+            <param name="next">下一个中间件。</param>
+            <param name="redis">Redis 连接；未启用时为 null。</param>
+            <param name="configuration">应用配置（读取 JWT 校验参数与匿名端点名单）。</param>
+        </member>
         <member name="M:api.Infrastructure.RedisTokenValidationMiddleware.ReadToken(System.String)">
              <summary>
              解析令牌 payload（<b>不校验签名</b>）。
@@ -4699,6 +4803,12 @@
         </member>
         <member name="M:api.Infrastructure.RedisTokenValidationMiddleware.GetIssuedAtEpoch(System.IdentityModel.Tokens.Jwt.JwtSecurityToken)">
             <summary>从已解析的令牌 payload 读取签发时间 iat（秒）。</summary>
+        </member>
+        <member name="M:api.Infrastructure.RedisTokenValidationMiddleware.InvokeAsync(Microsoft.AspNetCore.Http.HttpContext)">
+            <summary>
+            处理当前请求：校验令牌类型与签名，再查账号级 / 设备级撤销标记。
+            </summary>
+            <param name="context">HTTP 上下文。</param>
         </member>
         <member name="T:api.Infrastructure.ParsedSlot">
             <summary>从 Excel 里解析出的一条课时记录（一门课在某天某节段）。</summary>
@@ -6790,6 +6900,88 @@
         </member>
         <member name="P:api.Models.SaveTimetableDto.Times">
             <summary>作息时间（第 1 节开始，格式 HH:mm-HH:mm）</summary>
+        </member>
+        <member name="T:api.Shared.AuthConstants">
+            <summary>
+            认证相关的常量：claim 名、路由前缀、Redis key 前缀。
+            所有模块（包括未来的独立后端）都应引用这里的定义，而不是各写一份字符串。
+            </summary>
+        </member>
+        <member name="F:api.Shared.AuthConstants.AccessTokenType">
+            <summary>访问令牌的 <c>typ</c> 取值。</summary>
+        </member>
+        <member name="F:api.Shared.AuthConstants.RefreshTokenType">
+            <summary>刷新令牌的 <c>typ</c> 取值。</summary>
+        </member>
+        <member name="F:api.Shared.AuthConstants.TokenTypeClaim">
+            <summary>令牌类型 claim 名。</summary>
+        </member>
+        <member name="F:api.Shared.AuthConstants.SessionIdClaim">
+            <summary>设备会话标识 claim 名。</summary>
+        </member>
+        <member name="F:api.Shared.AuthConstants.AuthRoutePrefix">
+            <summary>认证 API 的固定路由前缀（用于中间件放行与文档）。</summary>
+        </member>
+        <member name="F:api.Shared.AuthConstants.UserIdClaimTypes">
+            <summary>
+            解析用户 ID 时依次尝试的 claim 类型。
+            JwtBearer 默认会把 <c>sub</c> 映射成 <see cref="F:System.Security.Claims.ClaimTypes.NameIdentifier"/>，
+            这里同时兼容映射前后两种形态。
+            </summary>
+        </member>
+        <member name="T:api.Shared.AuthConstants.RedisKeys">
+            <summary>认证域使用的 Redis key 前缀。</summary>
+        </member>
+        <member name="F:api.Shared.AuthConstants.RedisKeys.RevokedBeforePrefix">
+            <summary>账号级「全端下线」撤销时间戳：<c>auth:revoked_before:{userId}</c>。</summary>
+        </member>
+        <member name="F:api.Shared.AuthConstants.RedisKeys.RevokedSessionPrefix">
+            <summary>设备级登出撤销标记：<c>auth:revoked_sid:{sid}</c>。</summary>
+        </member>
+        <member name="F:api.Shared.AuthConstants.RedisKeys.LegacyRevokedBeforePrefix">
+            <summary>
+            旧版账号级撤销键前缀：<c>auth_revoked_before:{userId}</c>（无命名空间）。
+            保留用于「双读过渡」：改前缀前写入的撤销标记在旧键过期 / 被清理前仍然生效。
+            </summary>
+        </member>
+        <member name="F:api.Shared.AuthConstants.RedisKeys.LegacyRevokedSessionPrefix">
+            <summary>旧版设备级撤销键前缀：<c>revoked_sid:{sid}</c>（双读过渡用）。</summary>
+        </member>
+        <member name="F:api.Shared.AuthConstants.RedisKeys.LoginFailurePrefix">
+            <summary>登录失败计数前缀：<c>auth:login:fail:{scope}:{hash}</c>。</summary>
+        </member>
+        <member name="T:api.Shared.MeowJwt">
+            <summary>
+            JWT 校验参数的唯一构造入口。
+            主 API、Redis 撤销中间件、未来的第二个后端都从这里取参数，
+            避免各写一份 HS256/Issuer/Audience 配置（将来切换 RS256/JWKS 时也只改这里）。
+            </summary>
+        </member>
+        <member name="M:api.Shared.MeowJwt.BuildParameters(Microsoft.Extensions.Configuration.IConfiguration,System.Boolean,System.Nullable{System.TimeSpan})">
+            <summary>
+            根据 <c>Jwt</c> 配置段构造 JWT 校验参数。
+            </summary>
+            <param name="configuration">应用配置。</param>
+            <param name="validateLifetime">是否校验过期时间。Redis 撤销中间件自行判定过期，传 false。</param>
+            <param name="clockSkew">允许的时钟偏移；不传时使用 IdentityModel 默认的 5 分钟。</param>
+            <returns>可复用的 <see cref="T:Microsoft.IdentityModel.Tokens.TokenValidationParameters"/>。</returns>
+            <exception cref="T:System.InvalidOperationException"><c>Jwt:Key</c> 未配置或 <c>Jwt:Issuer</c>/<c>Jwt:Audience</c> 为空。</exception>
+        </member>
+        <member name="T:api.Shared.UserClaimsExtensions">
+            <summary>
+            从 <see cref="T:System.Security.Claims.ClaimsPrincipal"/> 读取当前登录用户 ID 的唯一实现。
+            历史上 10 个 Controller 各有一份 private GetUserId()，逻辑还不一致；
+            新代码与未来后端统一使用这里的扩展方法。
+            </summary>
+        </member>
+        <member name="M:api.Shared.UserClaimsExtensions.GetUserId(System.Security.Claims.ClaimsPrincipal)">
+            <summary>
+            读取当前令牌的用户 ID（<c>ulong</c>）。
+            </summary>
+            <param name="principal">当前请求的用户主体（Controller 里的 <c>User</c>）。</param>
+            <returns>解析出的用户 ID。</returns>
+            <exception cref="T:System.ArgumentNullException"><paramref name="principal"/> 为 null。</exception>
+            <exception cref="T:System.InvalidOperationException">令牌里没有用户 ID，或 ID 不是合法的 ulong。</exception>
         </member>
         <member name="T:Program">
             <summary>
