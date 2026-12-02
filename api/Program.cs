@@ -145,6 +145,8 @@ builder.Services.AddHttpClient<IWechatAuthService, WechatAuthService>(client =>
 builder.Services.AddMemoryCache();
 builder.Services.AddScoped<IEmailService, EmailService>();
 builder.Services.AddScoped<IVerificationCodeService, VerificationCodeService>();
+// 登录失败计数 / 锁定（防暴力破解）：Redis 优先，内存兜底。
+builder.Services.AddSingleton<ILoginAttemptService, LoginAttemptService>();
 
 builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
 {
@@ -197,27 +199,14 @@ builder.Services.AddDbContextPool<DailyCheckDbContext>(options =>
 #endregion
 
 #region AutoMapper配置
-var jwtSection = builder.Configuration.GetSection("Jwt");
-var jwtKey = jwtSection.GetValue<string>("Key") ?? string.Empty;
-var jwtIssuer = jwtSection.GetValue<string>("Issuer") ?? string.Empty;
-var jwtAudience = jwtSection.GetValue<string>("Audience") ?? string.Empty;
-
 builder.Services.AddAuthentication(options =>
 {
     options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
     options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
 }).AddJwtBearer(options =>
 {
-    options.TokenValidationParameters = new TokenValidationParameters
-    {
-        ValidateIssuer = true,
-        ValidateAudience = true,
-        ValidateLifetime = true,
-        ValidateIssuerSigningKey = true,
-        ValidIssuer = jwtIssuer,
-        ValidAudience = jwtAudience,
-        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey))
-    };
+    // 校验参数与 Redis 撤销中间件、未来的第二个后端共用同一份构造逻辑。
+    options.TokenValidationParameters = MeowJwt.BuildParameters(builder.Configuration);
     options.Events = new JwtBearerEvents
     {
         OnMessageReceived = context =>

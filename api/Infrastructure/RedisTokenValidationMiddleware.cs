@@ -1,10 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.IdentityModel.Tokens.Jwt;
 using System.Linq;
 using System.Security.Claims;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
 using StackExchange.Redis;
 
@@ -16,18 +17,60 @@ namespace api.Infrastructure;
 /// </summary>
 public class RedisTokenValidationMiddleware
 {
+    /// <summary>未配置 <c>Auth:AnonymousPaths</c> 时默认放行的匿名端点。</summary>
+    static readonly string[] DefaultAnonymousPaths =
+    [
+        "/mm/auth/refresh",
+        "/mm/auth/login",
+        "/mm/auth/login-account",
+        "/mm/auth/login-email-code",
+        "/mm/auth/register",
+        "/mm/auth/email-code",
+        "/mm/auth/validate-account",
+        "/mm/auth/wechat/register",
+        "/mm/auth/wechat/login",
+        "/mm/auth/wechat/login-auto"
+    ];
+
     private readonly RequestDelegate _next;
     private readonly IDatabase? _redisDb;
-    private readonly JwtOptions _jwtOptions;
+    private readonly TokenValidationParameters _tokenValidationParameters;
+    private readonly HashSet<string> _anonymousPaths;
 
+    /// <summary>
+    /// 初始化中间件。
+    /// </summary>
+    /// <param name="next">下一个中间件。</param>
+    /// <param name="redis">Redis 连接；未启用时为 null。</param>
+    /// <param name="configuration">应用配置（读取 JWT 校验参数与匿名端点名单）。</param>
     public RedisTokenValidationMiddleware(
         RequestDelegate next,
         IConnectionMultiplexer? redis,
-        IOptions<JwtOptions> jwtOptions)
+        IConfiguration configuration)
     {
         _next = next;
         _redisDb = redis?.GetDatabase();
-        _jwtOptions = jwtOptions.Value;
+
+        // 与 JwtBearer / 未来后端共用同一份校验参数；过期时间由 Redis 撤销判定，这里不校验。
+        _tokenValidationParameters = MeowJwt.BuildParameters(
+            configuration,
+            validateLifetime: false,
+            clockSkew: TimeSpan.Zero);
+
+        // 匿名端点名单从配置读取，新增认证端点不必再改中间件代码。
+        var configuredPaths = configuration.GetSection("Auth:AnonymousPaths").Get<string[]>();
+        var paths = configuredPaths is { Length: > 0 } ? configuredPaths : DefaultAnonymousPaths;
+        _anonymousPaths = new HashSet<string>(
+            paths
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .Select(NormalizePath),
+            StringComparer.OrdinalIgnoreCase);
+    }
+
+    static string NormalizePath(string path)
+    {
+        var value = path.Trim().ToLowerInvariant();
+        return value.StartsWith('/') ? value : "/" + value;
     }
 
     /// <summary>
@@ -72,6 +115,10 @@ public class RedisTokenValidationMiddleware
         };
     }
 
+    /// <summary>
+    /// 处理当前请求：校验令牌类型与签名，再查账号级 / 设备级撤销标记。
+    /// </summary>
+    /// <param name="context">HTTP 上下文。</param>
     public async Task InvokeAsync(HttpContext context)
     {
         if (_redisDb == null)
@@ -81,13 +128,8 @@ public class RedisTokenValidationMiddleware
         }
 
         // 排除不需要token验证的接口
-        var path = context.Request.Path.Value?.ToLowerInvariant();
-        if (path == "/mm/auth/refresh" ||
-            path == "/mm/auth/login" ||
-            path == "/mm/auth/login-account" ||
-            path == "/mm/auth/register" ||
-            path == "/mm/auth/email-code" ||
-            path == "/mm/auth/validate-account")
+        var path = NormalizePath(context.Request.Path.Value ?? string.Empty);
+        if (_anonymousPaths.Contains(path))
         {
             await _next(context);
             return;
@@ -111,7 +153,7 @@ public class RedisTokenValidationMiddleware
                 {
                     // 长令牌（typ=refresh）只能用于换取新令牌，不能拿来访问业务接口。
                     // 旧实现靠「与 Redis 精确匹配」顺带挡住了这一点，改成按签发时间判定后必须显式校验。
-                    if (!string.Equals(GetPayloadString(jwtToken, "typ"), "access", StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(GetPayloadString(jwtToken, AuthConstants.TokenTypeClaim), AuthConstants.AccessTokenType, StringComparison.OrdinalIgnoreCase))
                     {
                         Console.WriteLine($"[TokenValidation] 使用了非 access 令牌访问接口 user={userId}");
                         context.Response.StatusCode = StatusCodes.Status401Unauthorized;
@@ -122,31 +164,29 @@ public class RedisTokenValidationMiddleware
                     // 验签。JwtBearer 之后还会验一次，这里保留是为了让后面的撤销判定
                     // 建立在「签名可信」的令牌上；HMAC-SHA256 验签本身开销很小。
                     var handler = new JwtSecurityTokenHandler();
-                    var key = new SymmetricSecurityKey(System.Text.Encoding.UTF8.GetBytes(_jwtOptions.Key));
-                    var parameters = new TokenValidationParameters
-                    {
-                        ValidateIssuer = true,
-                        ValidateAudience = true,
-                        ValidateIssuerSigningKey = true,
-                        ValidateLifetime = false, // 不验证过期时间，由Redis控制
-                        ValidIssuer = _jwtOptions.Issuer,
-                        ValidAudience = _jwtOptions.Audience,
-                        IssuerSigningKey = key,
-                        ClockSkew = TimeSpan.Zero // 关闭时钟偏移，完全依赖Redis
-                    };
-                    handler.ValidateToken(token, parameters, out _);
+                    handler.ValidateToken(token, _tokenValidationParameters, out _);
 
-                    // 一次 MGET 查两个撤销维度，只有一次 Redis 往返：
-                    //   1) 账号级 auth_revoked_before:{userId} —— 改密码/注销等「全端下线」
-                    //   2) 设备级 revoked_sid:{sid}             —— 某个设备自己登出
-                    var sid = GetPayloadString(jwtToken, "sid");
+                    // 一次 MGET 查「账号级 + 设备级」两个撤销维度，各读新 / 旧两种键，
+                    // 只有一次 Redis 往返：
+                    //   1) 账号级 auth:revoked_before:{userId} —— 改密码/注销等「全端下线」
+                    //   2) 设备级 auth:revoked_sid:{sid}       —— 某个设备自己登出
+                    // 旧键（auth_revoked_before: / revoked_sid:）是改前缀前的历史数据，
+                    // 双读过渡：新写入同时写新旧两套键，读取时两套都认，避免升级后旧撤销标记失效。
+                    var sid = GetPayloadString(jwtToken, AuthConstants.SessionIdClaim);
+                    var sidSuffix = sid ?? "__none__";
                     var revokedValues = await _redisDb.StringGetAsync(new RedisKey[]
                     {
-                        $"auth_revoked_before:{userId}",
-                        sid == null ? "revoked_sid:__none__" : $"revoked_sid:{sid}"
+                        $"{AuthConstants.RedisKeys.RevokedBeforePrefix}{userId}",
+                        $"{AuthConstants.RedisKeys.LegacyRevokedBeforePrefix}{userId}",
+                        $"{AuthConstants.RedisKeys.RevokedSessionPrefix}{sidSuffix}",
+                        $"{AuthConstants.RedisKeys.LegacyRevokedSessionPrefix}{sidSuffix}"
                     });
-                    var revokedBefore = revokedValues.Length > 0 ? revokedValues[0] : RedisValue.Null;
-                    var revokedSid = revokedValues.Length > 1 ? revokedValues[1] : RedisValue.Null;
+                    var revokedBefore = revokedValues.Length > 1 && !revokedValues[0].IsNullOrEmpty
+                        ? revokedValues[0]
+                        : (revokedValues.Length > 1 ? revokedValues[1] : RedisValue.Null);
+                    var revokedSid = revokedValues.Length > 3 && !revokedValues[2].IsNullOrEmpty
+                        ? revokedValues[2]
+                        : (revokedValues.Length > 3 ? revokedValues[3] : RedisValue.Null);
 
                     if (!revokedSid.IsNullOrEmpty)
                     {

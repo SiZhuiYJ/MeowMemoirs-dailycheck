@@ -807,22 +807,5 @@ public class FriendsController(DailyCheckDbContext db, IHubContext<ChatHub> hubC
         });
     }
 
-    ulong GetUserId()
-    {
-        var candidateTypes = new[] { ClaimTypes.NameIdentifier, "sub", "nameid", "user_id", "id" };
-
-        foreach (var type in candidateTypes)
-        {
-            var val = User.FindFirstValue(type);
-            if (!string.IsNullOrEmpty(val))
-            {
-                if (ulong.TryParse(val, out var id))
-                    return id;
-
-                throw new InvalidOperationException($"Unable to parse user ID from claim '{type}' with value '{val}'");
-            }
-        }
-
-        throw new InvalidOperationException("User ID claim was not found in the token");
-    }
+    ulong GetUserId() => User.GetUserId();
 }

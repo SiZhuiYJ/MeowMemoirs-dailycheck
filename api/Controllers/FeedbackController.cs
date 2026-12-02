@@ -408,22 +408,5 @@ public class FeedbackController(DailyCheckDbContext db) : ControllerBase
     /// 从当前访问令牌中解析用户 ID（与其它控制器保持一致的 Claim 兼容顺序）。
     /// </summary>
     /// <returns>当前登录用户 ID。</returns>
-    ulong GetUserId()
-    {
-        var candidateTypes = new[] { ClaimTypes.NameIdentifier, "sub", "nameid", "user_id", "id" };
-
-        foreach (var type in candidateTypes)
-        {
-            var value = User.FindFirstValue(type);
-            if (string.IsNullOrEmpty(value))
-                continue;
-
-            if (ulong.TryParse(value, out var id))
-                return id;
-
-            throw new InvalidOperationException($"无法解析用户ID：claim '{type}' 的值为 '{value}'，不是有效的 ulong。");
-        }
-
-        throw new InvalidOperationException("在令牌中未找到用户ID。");
-    }
+    ulong GetUserId() => User.GetUserId();
 }

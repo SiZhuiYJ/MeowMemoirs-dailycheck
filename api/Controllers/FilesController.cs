@@ -608,23 +608,5 @@ public class FilesController(IFileService fileService, DailyCheckDbContext db) :
         };
     }
 
-    ulong GetUserId()
-    {
-        var candidateTypes = new[] { ClaimTypes.NameIdentifier, "sub", "nameid", "user_id", "id" };
-
-        foreach (var type in candidateTypes)
-        {
-            var val = User.FindFirstValue(type);
-            if (!string.IsNullOrEmpty(val))
-            {
-                if (ulong.TryParse(val, out var id))
-                    return id;
-
-                throw new InvalidOperationException($"无法解析用户ID：claim '{type}' 的值为 '{val}'，不是有效的 ulong。");
-            }
-        }
-
-        var claimsDump = string.Join(", ", User.Claims.Select(c => $"{c.Type}:{c.Value}"));
-        throw new InvalidOperationException($"在令牌中未找到用户ID。现有 claims: {claimsDump}");
-    }
+    ulong GetUserId() => User.GetUserId();
 }

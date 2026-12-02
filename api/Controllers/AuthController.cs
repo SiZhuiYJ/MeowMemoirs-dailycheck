@@ -37,6 +37,7 @@ public class AuthController(
     IVerificationCodeService verificationCodeService,
     IWechatAuthService wechatAuthService,
     ILoginRecordService loginRecordService,
+    ILoginAttemptService loginAttemptService,
     IConnectionMultiplexer? redis) : ControllerBase
 {
     readonly DailyCheckDbContext _db = db;
@@ -45,6 +46,7 @@ public class AuthController(
     readonly IVerificationCodeService _verificationCodeService = verificationCodeService;
     readonly IWechatAuthService _wechatAuthService = wechatAuthService;
     readonly ILoginRecordService _loginRecordService = loginRecordService;
+    readonly ILoginAttemptService _loginAttemptService = loginAttemptService;
     readonly IDatabase? _redisDb = redis?.GetDatabase();
 
     /// <summary>
@@ -163,15 +165,31 @@ public class AuthController(
     public async Task<ActionResult<AuthResponse>> Login(LoginRequest request)
     {
         var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+        var clientIp = ClientContextResolver.ResolveClientIp(HttpContext);
+
+        // 防暴力破解：先看账号 / IP 是否已被锁定，失败后逐次计数。
+        var limit = await _loginAttemptService.CheckAsync(normalizedEmail, clientIp);
+        if (!limit.IsAllowed)
+            return LoginRateLimited(limit.RetryAfter);
+
         var user = await _db.Users.SingleOrDefaultAsync(x => x.Email == normalizedEmail && !x.IsDeleted);
         if (user == null)
+        {
+            await _loginAttemptService.RecordFailureAsync(normalizedEmail, clientIp);
             return Unauthorized("邮箱或密码错误");
+        }
 
         if (user.Status == false)
             return Unauthorized("账号已被禁用");
 
         if (!PasswordHasher.Verify(user.PasswordHash, request.Password))
+        {
+            await _loginAttemptService.RecordFailureAsync(normalizedEmail, clientIp);
             return Unauthorized("邮箱或密码错误");
+        }
+
+        // 登录成功：清空该账号的失败计数（IP 维度保留）。
+        await _loginAttemptService.ResetAccountAsync(normalizedEmail);
 
         var tokens = _jwtTokenService.GenerateTokens(user);
 
@@ -218,15 +236,30 @@ public class AuthController(
         if (string.IsNullOrWhiteSpace(UserAccount))
             return BadRequest("用户名不能为空");
 
+        var clientIp = ClientContextResolver.ResolveClientIp(HttpContext);
+
+        // 防暴力破解：账号维度按用户名计数，与邮箱登录使用同一套阈值。
+        var limit = await _loginAttemptService.CheckAsync(UserAccount, clientIp);
+        if (!limit.IsAllowed)
+            return LoginRateLimited(limit.RetryAfter);
+
         var user = await _db.Users.SingleOrDefaultAsync(x => x.UserAccount == UserAccount && !x.IsDeleted);
         if (user == null)
+        {
+            await _loginAttemptService.RecordFailureAsync(UserAccount, clientIp);
             return Unauthorized("用户名或密码错误");
+        }
 
         if (user.Status == false)
             return Unauthorized("账号已被禁用");
 
         if (!PasswordHasher.Verify(user.PasswordHash, request.Password))
-            return Unauthorized("邮箱或密码错误");
+        {
+            await _loginAttemptService.RecordFailureAsync(UserAccount, clientIp);
+            return Unauthorized("用户名或密码错误");
+        }
+
+        await _loginAttemptService.ResetAccountAsync(UserAccount);
 
         var tokens = _jwtTokenService.GenerateTokens(user);
 
@@ -626,7 +659,18 @@ public class AuthController(
         // 不再要求它与 Redis 中存的那一枚完全相等：
         // 否则手机和电脑同时在线时，任一端刷新都会把另一端的刷新令牌顶掉，
         // 另一端就只能被判「登录过期」而被强制登出。
-        var revokedBefore = await _redisDb.StringGetAsync($"auth_revoked_before:{userId}");
+        //
+        // 撤销键同时读新 / 旧两套（改前缀前的历史数据也认），一次 MGET 四个键。
+        var sid = ReadPayloadString(request.RefreshToken, "sid");
+        var sidSuffix = string.IsNullOrWhiteSpace(sid) ? "__none__" : sid;
+        var revokedValues = await _redisDb.StringGetAsync(new RedisKey[]
+        {
+            $"{AuthConstants.RedisKeys.RevokedBeforePrefix}{userId}",
+            $"{AuthConstants.RedisKeys.LegacyRevokedBeforePrefix}{userId}",
+            $"{AuthConstants.RedisKeys.RevokedSessionPrefix}{sidSuffix}",
+            $"{AuthConstants.RedisKeys.LegacyRevokedSessionPrefix}{sidSuffix}"
+        });
+        var revokedBefore = !revokedValues[0].IsNullOrEmpty ? revokedValues[0] : revokedValues[1];
         if (!revokedBefore.IsNullOrEmpty)
         {
             var refreshIssuedAt = ReadIssuedAtEpoch(request.RefreshToken);
@@ -638,14 +682,10 @@ public class AuthController(
 
         // 设备级撤销：某台设备登出后，它的长令牌也不能再换新令牌，
         // 否则「登出」只是一次性的，拿旧的 refresh 还能立刻换回来。
-        var sid = ReadPayloadString(request.RefreshToken, "sid");
-        if (!string.IsNullOrWhiteSpace(sid))
+        var revokedSid = !revokedValues[2].IsNullOrEmpty ? revokedValues[2] : revokedValues[3];
+        if (!revokedSid.IsNullOrEmpty)
         {
-            var revokedSid = await _redisDb.StringGetAsync($"revoked_sid:{sid}");
-            if (!revokedSid.IsNullOrEmpty)
-            {
-                return Unauthorized("该设备已退出登录，请重新登录");
-            }
+            return Unauthorized("该设备已退出登录，请重新登录");
         }
 
         // 沿用旧刷新令牌里的 sid：刷新不等于新设备，
@@ -816,7 +856,10 @@ public class AuthController(
         if (_redisDb != null && !string.IsNullOrWhiteSpace(sid))
         {
             var refreshTokenDays = _config.GetValue<int>("jwt:RefreshTokenDays", 7);
-            await _redisDb.StringSetAsync($"revoked_sid:{sid}", 1, TimeSpan.FromDays(refreshTokenDays));
+            var ttl = TimeSpan.FromDays(refreshTokenDays);
+            // 新键是权威键；旧键一起写，保证回滚到旧版本时登出仍然生效。
+            await _redisDb.StringSetAsync($"{AuthConstants.RedisKeys.RevokedSessionPrefix}{sid}", 1, ttl);
+            await _redisDb.StringSetAsync($"{AuthConstants.RedisKeys.LegacyRevokedSessionPrefix}{sid}", 1, ttl);
             Console.WriteLine($"[Auth] 用户 {userId} 的设备已登出 sid={sid}");
         }
 
@@ -1446,13 +1489,24 @@ public class AuthController(
         return Ok();
     }
 
-    ulong GetUserId()
+    /// <summary>
+    /// 登录尝试被限流时的统一响应（429 + Retry-After）。
+    /// </summary>
+    /// <param name="retryAfter">建议等待时间。</param>
+    /// <returns>429 响应。</returns>
+    ActionResult LoginRateLimited(TimeSpan retryAfter)
     {
-        var idClaim = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue(ClaimTypes.NameIdentifier);
-        var subClaim = User.FindFirstValue("sub");
-        var value = idClaim ?? subClaim;
-        return value == null ? throw new InvalidOperationException("User id not found in token") : ulong.Parse(value);
+        var seconds = (int)Math.Ceiling(Math.Max(1, retryAfter.TotalSeconds));
+        Response.Headers.RetryAfter = seconds.ToString();
+
+        return StatusCode(StatusCodes.Status429TooManyRequests, new
+        {
+            code = "login_rate_limited",
+            message = "登录尝试过于频繁，请稍后再试"
+        });
     }
+
+    ulong GetUserId() => User.GetUserId();
 
     /// <summary>
     /// 从当前请求的 Authorization 头里读取访问令牌的 sid（设备会话标识）。
@@ -1542,8 +1596,10 @@ public class AuthController(
         await _redisDb.KeyDeleteAsync($"refresh_token:{userId}");
         // 写入撤销时间戳：签发时间早于它的 access/refresh 令牌全部立即失效。
         // 这就是「登出即时生效」的实现（对同一账号的所有端同时生效）。
+        // 新键是权威键；旧键一起写，保证回滚到旧版本时全端下线仍然生效。
         var revokedBeforeEpoch = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        await _redisDb.StringSetAsync($"auth_revoked_before:{userId}", revokedBeforeEpoch);
+        await _redisDb.StringSetAsync($"{AuthConstants.RedisKeys.RevokedBeforePrefix}{userId}", revokedBeforeEpoch);
+        await _redisDb.StringSetAsync($"{AuthConstants.RedisKeys.LegacyRevokedBeforePrefix}{userId}", revokedBeforeEpoch);
     }
 
     /// <summary>

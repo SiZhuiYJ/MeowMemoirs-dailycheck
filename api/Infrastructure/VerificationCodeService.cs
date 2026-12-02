@@ -77,6 +77,7 @@ public class VerificationCodeService : IVerificationCodeService
     readonly bool _useRedis;
     readonly TimeSpan _codeTtl;
     readonly TimeSpan _sendLimitTtl;
+    readonly int _maxVerifyAttempts;
     readonly object _memoryLock = new();
 
     /// <summary>
@@ -95,6 +96,7 @@ public class VerificationCodeService : IVerificationCodeService
         var emailSection = configuration.GetSection("Email");
         var expiryMinutes = emailSection.GetValue<int?>("ExpiryMinutes") ?? 5;
         var rateLimitSeconds = emailSection.GetValue<int?>("RateLimitSeconds") ?? 60;
+        _maxVerifyAttempts = Math.Max(1, emailSection.GetValue<int?>("MaxVerifyAttempts") ?? 5);
 
         _codeTtl = TimeSpan.FromMinutes(expiryMinutes);
         _sendLimitTtl = TimeSpan.FromSeconds(rateLimitSeconds);
@@ -135,6 +137,8 @@ public class VerificationCodeService : IVerificationCodeService
             try
             {
                 await db.StringSetAsync(codeKey, code, _codeTtl, When.Always);
+                // 新验证码视为新的一轮校验，清空上一枚验证码的错误次数。
+                await db.KeyDeleteAsync(GetFailKey(normalized));
                 await _emailService.SendVerificationCodeAsync(email, code, normalizedAction, cancellationToken);
                 return SendCodeStatus.Success;
             }
@@ -163,6 +167,8 @@ public class VerificationCodeService : IVerificationCodeService
             try
             {
                 _memoryCache.Set(codeKey, code, _codeTtl);
+                // 新验证码视为新的一轮校验，清空上一枚验证码的错误次数。
+                _memoryCache.Remove(GetFailKey(normalized));
                 await _emailService.SendVerificationCodeAsync(email, code, normalizedAction, cancellationToken);
                 return SendCodeStatus.Success;
             }
@@ -196,27 +202,63 @@ public class VerificationCodeService : IVerificationCodeService
         {
             var db = _redis!.GetDatabase();
             var codeKey = GetCodeKey(normalized);
+            var failKey = GetFailKey(normalized);
             var stored = await db.StringGetAsync(codeKey);
 
             if (stored.IsNullOrEmpty)
                 return VerifyCodeStatus.NotFoundOrExpired;
 
             if (!string.Equals(stored.ToString(), code, StringComparison.Ordinal))
+            {
+                // 校验错误计数：同一枚验证码最多允许 MaxVerifyAttempts 次尝试，
+                // 用尽后直接作废验证码（6 位数字不能靠无限重试撞出来）。
+                var failures = await db.StringIncrementAsync(failKey);
+                if (failures == 1)
+                    await db.KeyExpireAsync(failKey, _codeTtl);
+
+                if (failures >= _maxVerifyAttempts)
+                {
+                    await db.KeyDeleteAsync(codeKey);
+                    await db.KeyDeleteAsync(failKey);
+                    return VerifyCodeStatus.NotFoundOrExpired;
+                }
+
                 return VerifyCodeStatus.CodeMismatch;
+            }
 
             await db.KeyDeleteAsync(codeKey);
+            await db.KeyDeleteAsync(failKey);
             return VerifyCodeStatus.Success;
         }
         else
         {
             var codeKey = GetCodeKey(normalized);
+            var failKey = GetFailKey(normalized);
+
             if (!_memoryCache.TryGetValue<string>(codeKey, out var stored) || string.IsNullOrEmpty(stored))
                 return VerifyCodeStatus.NotFoundOrExpired;
 
             if (!string.Equals(stored, code, StringComparison.Ordinal))
+            {
+                long failures;
+                lock (_memoryLock)
+                {
+                    failures = (_memoryCache.TryGetValue<long>(failKey, out var existing) ? existing : 0) + 1;
+                    _memoryCache.Set(failKey, failures, _codeTtl);
+                }
+
+                if (failures >= _maxVerifyAttempts)
+                {
+                    _memoryCache.Remove(codeKey);
+                    _memoryCache.Remove(failKey);
+                    return VerifyCodeStatus.NotFoundOrExpired;
+                }
+
                 return VerifyCodeStatus.CodeMismatch;
+            }
 
             _memoryCache.Remove(codeKey);
+            _memoryCache.Remove(failKey);
             return VerifyCodeStatus.Success;
         }
     }
@@ -234,6 +276,11 @@ public class VerificationCodeService : IVerificationCodeService
     static string GetLimitKey(string normalizedEmail)
     {
         return "email:verify:limit:" + normalizedEmail;
+    }
+
+    static string GetFailKey(string normalizedEmail)
+    {
+        return "email:verify:fail:" + normalizedEmail;
     }
 
     static string GenerateCode(int length)

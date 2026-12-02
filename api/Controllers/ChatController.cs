@@ -2404,23 +2404,6 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
     /// 支持多种Claim类型以确保兼容性。
     /// </summary>
     /// <returns>用户唯一标识符（ulong）。</returns>
-    ulong GetUserId()
-    {
-        var candidateTypes = new[] { ClaimTypes.NameIdentifier, "sub", "nameid", "user_id", "id" };
-
-        foreach (var type in candidateTypes)
-        {
-            var val = User.FindFirstValue(type);
-            if (!string.IsNullOrEmpty(val))
-            {
-                if (ulong.TryParse(val, out var id))
-                    return id;
-
-                throw new InvalidOperationException($"Unable to parse user ID from claim '{type}' with value '{val}'");
-            }
-        }
-
-        throw new InvalidOperationException("User ID claim was not found in the token");
-    }
+    ulong GetUserId() => User.GetUserId();
 }
 

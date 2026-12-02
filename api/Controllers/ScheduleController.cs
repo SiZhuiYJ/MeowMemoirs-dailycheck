@@ -1110,13 +1110,7 @@ public class ScheduleController(DailyCheckDbContext db) : ControllerBase
         return value.Trim();
     }
 
-    ulong GetUserId()
-    {
-        var idClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
-        var subClaim = User.FindFirstValue("sub");
-        var value = idClaim ?? subClaim;
-        return value == null ? throw new InvalidOperationException("User id not found in token") : ulong.Parse(value);
-    }
+    ulong GetUserId() => User.GetUserId();
 }
 
 /// <summary>导入计划（预检和正式导入共用）。</summary>

@@ -462,11 +462,5 @@ public class PlansController(DailyCheckDbContext db) : ControllerBase
     /// 从当前访问令牌中解析用户 ID。
     /// </summary>
     /// <returns>当前登录用户的 ID。</returns>
-    ulong GetUserId()
-    {
-        var idClaim = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue(ClaimTypes.NameIdentifier);
-        var subClaim = User.FindFirstValue("sub");
-        var value = idClaim ?? subClaim;
-        return value == null ? throw new InvalidOperationException("User id not found in token") : ulong.Parse(value);
-    }
+    ulong GetUserId() => User.GetUserId();
 }
