@@ -64,19 +64,20 @@ if (bRefresh.status === 200) {
 }
 
 console.log('\n=== 4. 账号级「全端下线」仍然有效（改密码/注销用）===');
+// 故意写旧键：验证「撤销键前缀迁移」后的双读过渡仍然认得升级前写入的撤销标记。
 rcli('set', `auth_revoked_before:${USER}`, String(Math.floor(Date.now() / 1000)));
 const afterAll = await api(devB, 'GET', '/mm/Chat/conversations');
 check('全端撤销后设备B 也 401', afterAll.status === 401, afterAll.status);
 check('全端撤销后设备B 的刷新也 401',
   (await api(refreshB, 'POST', '/mm/Auth/refresh', { refreshToken: refreshB })).status === 401);
-rcli('del', `auth_revoked_before:${USER}`);
+rcli('del', `auth:revoked_before:${USER}`, `auth_revoked_before:${USER}`);
 await new Promise((res) => setTimeout(res, 1100));
 check('撤销标记清除后，新签发令牌恢复正常',
   (await api(mint(USER, 'access', 30, 'newdev'), 'GET', '/mm/Chat/conversations')).status === 200);
 
 console.log('\n=== 5. 清理测试数据 ===');
-rcli('del', `revoked_sid:${SID_A}`, `revoked_sid:${SID_B}`, `auth_revoked_before:${USER}`);
-check('设备撤销标记已清理', rcli('exists', `revoked_sid:${SID_A}`) === '0');
+rcli('del', `auth:revoked_sid:${SID_A}`, `auth:revoked_sid:${SID_B}`, `auth:revoked_before:${USER}`, `revoked_sid:${SID_A}`, `revoked_sid:${SID_B}`, `auth_revoked_before:${USER}`);
+check('设备撤销标记已清理', rcli('exists', `auth:revoked_sid:${SID_A}`) === '0' && rcli('exists', `revoked_sid:${SID_A}`) === '0');
 
 console.log(`\n===== 结果：${failures === 0 ? '全部通过' : `${failures} 项失败`} =====\n`);
 process.exit(failures === 0 ? 0 : 1);

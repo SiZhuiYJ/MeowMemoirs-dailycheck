@@ -75,7 +75,7 @@ const MIGRATION_USER_ID = 11;
 let passCount = 0;
 const failures = [];
 let uid = null; // 临时测试用户 id
-const sids = []; // 本次登录产生过的 sid（清理 revoked_sid:*）
+const sids = []; // 本次登录产生过的 sid（清理 auth:revoked_sid:* 及旧键）
 let canUseRecords = false;
 let hasDevicesTable = false;
 let hasDeviceIdColumn = false;
@@ -370,7 +370,9 @@ function redisKeysFor(targetUid) {
   return [
     `access_token:${targetUid}`,
     `refresh_token:${targetUid}`,
+    `auth:revoked_before:${targetUid}`,
     `auth_revoked_before:${targetUid}`,
+    ...sids.map((sid) => `auth:revoked_sid:${sid}`),
     ...sids.map((sid) => `revoked_sid:${sid}`),
   ];
 }

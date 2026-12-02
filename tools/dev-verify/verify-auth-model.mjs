@@ -93,8 +93,8 @@ r = await api(fresh, 'GET', '/mm/Chat/conversations');
 check('登出后新签发的短令牌 200', r.status === 200, r.status);
 
 console.log('\n=== 8. 清理：移除测试账号的撤销标记，避免影响你后续登录 ===');
-rcli('del', `auth_revoked_before:${USER}`);
-check('撤销标记已清理', rcli('exists', `auth_revoked_before:${USER}`) === '0');
+rcli('del', `auth:revoked_before:${USER}`, `auth_revoked_before:${USER}`);
+check('撤销标记已清理', rcli('exists', `auth:revoked_before:${USER}`) === '0' && rcli('exists', `auth_revoked_before:${USER}`) === '0');
 
 console.log(`\n===== 结果：${failures === 0 ? '全部通过' : `${failures} 项失败`} =====\n`);
 process.exit(failures === 0 ? 0 : 1);

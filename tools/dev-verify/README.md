@@ -74,10 +74,10 @@ node tools/dev-verify/verify-theme-transition.mjs
 
 - 会向 conversation 10 发送若干条测试消息（内容形如 `e2e-peer-<时间戳>`）。
 - `verify-pin-mute` 会切换并复原 user 11 的置顶/免打扰。
-- 鉴权类套件使用 user 14，并在结束时清理 `revoked_sid:*` / `auth_revoked_before:*`，不影响你正在用的登录状态。
+- 鉴权类套件使用 user 14，并在结束时清理 `auth:revoked_sid:*` / `auth:revoked_before:*`（以及过渡期的旧键 `auth:revoked_sid:*` / `auth:revoked_before:*`（含过渡期旧键）），不影响你正在用的登录状态。
 - `verify-login-records`（v3）会临时创建用户 `verify-login-records@example.test`（结束后删除；`user_login_devices`
   与 `user_login_records` 随 FK `ON DELETE CASCADE` 一并清理，删完会校验，有残留则兜底删除并报失败），同时清理该用户的
-  `access_token:*` / `refresh_token:*` / `revoked_sid:*` / `auth_revoked_before:*`；会调用 `POST /mm/LoginRecords/active`
+  `access_token:*` / `refresh_token:*` / `auth:revoked_sid:*` / `auth:revoked_before:*`（含过渡期旧键）；会调用 `POST /mm/LoginRecords/active`
   上报设备活跃（不写登录记录，只更新/新建设备行）。对本地库 **user 11 只做 SELECT**（迁移数据只读校验：legacy 设备 2 台、
   每台设备 `last_active_at == last_login_at`、设备/记录数全程不变），不写其数据。
   前提：已执行 `sql/2026-11-18_user_login_devices.sql`（v2）+ `sql/2026-11-19_user_login_devices_activity.sql`（v3），
