@@ -10,7 +10,6 @@ using SixLabors.ImageSharp;
 using StackExchange.Redis;
 using System;
 using System.IO.Compression;
-using System.Net;
 using System.Text;
 
 
@@ -149,23 +148,6 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
 });
 #endregion
 
-#region 认证服务代理配置
-// 认证已拆到独立进程（auth/，默认 http://127.0.0.1:5212）。
-// api 只代理 /mm/auth 与 /mm/LoginRecords 两类路径；业务接口仍由本进程处理，
-// JWT 由 api 用 auth 的公钥在本地验签，不会逐请求回调 auth。
-builder.Services.AddHttpClient(AuthServiceProxyMiddleware.HttpClientName, client =>
-{
-    var authBaseUrl = builder.Configuration["AuthService:BaseUrl"] ?? "http://127.0.0.1:5212";
-    client.BaseAddress = new Uri(authBaseUrl.TrimEnd('/') + "/");
-    client.Timeout = TimeSpan.FromSeconds(60);
-}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
-{
-    // 代理必须透明：不要自动跟随重定向，也不要自动解压（否则响应头对不上）。
-    AllowAutoRedirect = false,
-    AutomaticDecompression = DecompressionMethods.None
-});
-#endregion
-
 #region 缓存
 builder.Services.AddMemoryCache();
 #endregion
@@ -241,10 +223,6 @@ app.UseCors("MyCors");
 #endregion
 
 app.UseMiddleware<GlobalExceptionMiddleware>();
-
-// 认证路径（/mm/auth、/mm/LoginRecords）转发到独立 auth 服务；
-// 必须放在 Redis 撤销中间件之前：认证接口自己处理令牌（登录/刷新/登出不受 api 撤销判定影响）。
-app.UseMiddleware<AuthServiceProxyMiddleware>();
 
 app.UseMiddleware<RedisTokenValidationMiddleware>();
 

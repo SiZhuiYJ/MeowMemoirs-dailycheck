@@ -16,9 +16,10 @@
  * 这样换网段、换 Wi-Fi 都不需要改代码或配置。
  */
 import { ref } from 'vue';
-import { API_BASE_CANDIDATES } from '@/config';
+import { API_BASE_CANDIDATES, AUTH_BASE_CANDIDATES } from '@/config';
 
 const STORAGE_KEY = 'notebook_api_base';
+const AUTH_STORAGE_KEY = 'notebook_auth_base';
 
 /** 当前生效的接口基址（响应式：探测完成后页面里的图片/上传地址会自动更新） */
 export const apiBase = ref<string>(API_BASE_CANDIDATES[0] ?? '');
@@ -111,6 +112,86 @@ function probeCandidates(): Promise<string> {
     });
 
     // 双保险：极端情况下所有请求都没有回调
+    setTimeout(() => {
+      if (!settled) finish(candidates[0]!);
+    }, 3000);
+  });
+}
+
+// ============================================================================
+// 认证服务基址（独立 auth 服务）
+// ============================================================================
+
+/** 当前生效的认证服务基址（H5 开发为空串，表示同源代理）。 */
+export const authBase = ref<string>(AUTH_BASE_CANDIDATES[0] ?? '');
+
+/** 同步读取当前认证服务基址。 */
+export function getAuthBase(): string {
+  return authBase.value;
+}
+
+let resolvingAuth: Promise<string> | null = null;
+
+/**
+ * 解析认证服务基址。
+ * - 生产 / H5：候选只有 1 个，直接返回（H5 开发为空串=同源代理）；
+ * - 小程序开发：并行探测候选的 /healthz，选第一个可达地址。
+ */
+export function resolveAuthBase(): Promise<string> {
+  if (AUTH_BASE_CANDIDATES.length <= 1) {
+    authBase.value = AUTH_BASE_CANDIDATES[0] ?? '';
+    return Promise.resolve(authBase.value);
+  }
+  if (!resolvingAuth) {
+    resolvingAuth = probeAuthCandidates().finally(() => {
+      resolvingAuth = null;
+    });
+  }
+  return resolvingAuth;
+}
+
+function probeAuthCandidates(): Promise<string> {
+  const candidates = [...AUTH_BASE_CANDIDATES];
+  let cached = '';
+  try {
+    cached = uni.getStorageSync(AUTH_STORAGE_KEY) || '';
+  } catch (e) {
+    cached = '';
+  }
+  if (cached && candidates.includes(cached)) {
+    candidates.splice(candidates.indexOf(cached), 1);
+    candidates.unshift(cached);
+  }
+
+  return new Promise<string>((resolve) => {
+    let settled = false;
+    let pending = candidates.length;
+
+    const finish = (base: string) => {
+      if (settled) return;
+      settled = true;
+      authBase.value = base;
+      try {
+        uni.setStorageSync(AUTH_STORAGE_KEY, base);
+      } catch (e) {
+        // 忽略存储失败
+      }
+      resolve(base);
+    };
+
+    candidates.forEach((base) => {
+      uni.request({
+        url: `${base}/healthz`,
+        method: 'GET',
+        timeout: 2500,
+        success: () => finish(base),
+        fail: () => {
+          pending -= 1;
+          if (pending === 0) finish(candidates[0]!);
+        },
+      });
+    });
+
     setTimeout(() => {
       if (!settled) finish(candidates[0]!);
     }, 3000);

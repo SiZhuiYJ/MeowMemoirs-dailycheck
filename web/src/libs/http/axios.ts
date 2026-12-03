@@ -14,6 +14,7 @@ import { httpConfig as defaultHttpConfig, type HttpConfig } from "./config";
 import type { ApiResponse, HttpRequestConfig } from "./type";
 import { telemetry } from "@/libs/telemetry";
 import { getDeviceId } from "@/utils/device";
+import { AUTH_BASE_URL } from "@/config";
 
 /**
  * HTTP 客户端封装：
@@ -96,7 +97,33 @@ class MM {
     if (!config.headers.has("X-Device-Id")) {
       config.headers.set("X-Device-Id", getDeviceId());
     }
+    this.applyAuthBase(config);
     return Promise.resolve(config);
+  }
+
+  /**
+   * 认证接口（/mm/Auth/*、/mm/LoginRecords/*）在认证拆分后由独立 auth 服务处理。
+   *
+   * - 生产：把请求 baseURL 指向 auth.meowmemoirs.cn；
+   * - 开发：强制走当前页面同源，由 Vite 代理 /mm/Auth、/mm/LoginRecords 到 5212
+   *   （这样通过 dev.meowmemoirs.cn / 局域网 IP 访问时都能打到同一台手机的 auth）。
+   */
+  private applyAuthBase(config: InternalAxiosRequestConfig): void {
+    const url = config.url;
+    if (typeof url !== "string") return;
+
+    // 只改写相对路径，避免误伤已经写死绝对地址的调用。
+    const isAuthPath = /^\/mm\/(?:Auth|LoginRecords)(?:[/?#]|$)/i.test(url);
+    if (!isAuthPath) return;
+
+    if (import.meta.env.DEV) {
+      config.baseURL = "";
+      return;
+    }
+
+    if (AUTH_BASE_URL) {
+      config.baseURL = AUTH_BASE_URL;
+    }
   }
 
   private async handleRequestError(error: AxiosError): Promise<never> {

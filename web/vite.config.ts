@@ -199,6 +199,9 @@ export default defineConfig(({ mode }) => {
         host: "check.meowmemoirs.cn",
       }
       : undefined;
+  // 认证服务（auth/）默认跑在本机 5212；开发时 /mm/Auth、/mm/LoginRecords
+  // 由 Vite 代理过去，浏览器仍然同源，不需要 CORS。
+  const authProxyTarget = env.VITE_AUTH_PROXY_TARGET?.trim() || "http://127.0.0.1:5212";
 
   return {
     plugins: [
@@ -254,6 +257,27 @@ export default defineConfig(({ mode }) => {
       },
       host: '0.0.0.0', // 设置服务器监听所有网络接口
       proxy: {
+        // 认证接口先于 /mm 匹配，转发到独立 auth 服务（5212）。
+        "/mm/Auth": {
+          target: authProxyTarget,
+          changeOrigin: true,
+          secure: false,
+        },
+        "/mm/auth": {
+          target: authProxyTarget,
+          changeOrigin: true,
+          secure: false,
+        },
+        "/mm/LoginRecords": {
+          target: authProxyTarget,
+          changeOrigin: true,
+          secure: false,
+        },
+        "/mm/loginrecords": {
+          target: authProxyTarget,
+          changeOrigin: true,
+          secure: false,
+        },
         "/mm": {
           target: apiProxyTarget,
           headers: apiProxyHeaders,

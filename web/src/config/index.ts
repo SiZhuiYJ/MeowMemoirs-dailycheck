@@ -1,7 +1,11 @@
 // 全局默认配置项
 
-// 接口地址
+// 业务接口地址（api 服务）
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
+
+// 认证服务地址（独立 auth 服务，auth.meowmemoirs.cn）。
+// 生产构建时写绝对地址；开发时留空，由 Vite 代理 /mm/Auth、/mm/LoginRecords 到 5212。
+export const AUTH_BASE_URL = (import.meta.env.VITE_AUTH_BASE_URL || "").replace(/\/+$/, "");
 
 //网页名称
 export const APP_TITLE = import.meta.env.VITE_APP_TITLE;

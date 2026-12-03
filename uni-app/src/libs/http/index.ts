@@ -10,6 +10,7 @@
  */
 
 import { getClientDeviceModel, getClientPlatform, getDeviceId } from '@/utils/systemInfo';
+import { resolveAuthBase } from './apiBase';
 
 /** 
  * 外部注入的 Auth Store 实例
@@ -136,7 +137,8 @@ const createHttp = (
         if (!refreshSessionPromise) {
             const auth = authStore;
             refreshSessionPromise = (async () => {
-                const refreshBaseURL = await resolveBaseURL();
+                // 刷新接口属于认证服务；小程序开发环境会探测可用的 auth 地址。
+                const refreshBaseURL = await resolveAuthBase();
                 const refreshRes = await uni.request({
                     url: refreshBaseURL + '/mm/Auth/refresh',
                     method: 'POST',
@@ -186,8 +188,13 @@ const createHttp = (
         const auth = authStore;
 
         let url = options.url;
-        // 拼接基础路径（开发环境这里会等自动探测完成，生产环境直接返回域名）
-        const resolvedBaseURL = await resolveBaseURL(options.baseURL);
+        // 认证接口走独立 auth 服务；其余业务接口走主 api。
+        const isAuthRequest = /^\/mm\/(?:Auth|LoginRecords)(?:[/?#]|$)/i.test(options.url);
+        const resolvedBaseURL = options.baseURL
+            ? await resolveBaseURL(options.baseURL)
+            : isAuthRequest
+                ? await resolveAuthBase()
+                : await resolveBaseURL();
         if (!url.startsWith('http')) {
             url = resolvedBaseURL + url;
         }

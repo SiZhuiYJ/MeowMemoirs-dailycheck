@@ -10,6 +10,8 @@ export default defineConfig(({ mode }) => {
   // （见 .env.development.local，已被 .gitignore 的 *.local 忽略）。
   const env = loadEnv(mode, process.cwd(), '');
   const apiProxyTarget = env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:5211';
+  // 独立认证服务默认跑在本机 5212；H5 开发交给 Vite 同源代理。
+  const authProxyTarget = env.VITE_AUTH_PROXY_TARGET || 'http://127.0.0.1:5212';
 
   return {
     plugins: [
@@ -38,6 +40,27 @@ export default defineConfig(({ mode }) => {
       port: 5273,
       strictPort: false,
       proxy: {
+        // 认证接口先于 /mm 匹配，转发到独立 auth 服务。
+        '/mm/Auth': {
+          target: authProxyTarget,
+          changeOrigin: true,
+          secure: false,
+        },
+        '/mm/auth': {
+          target: authProxyTarget,
+          changeOrigin: true,
+          secure: false,
+        },
+        '/mm/LoginRecords': {
+          target: authProxyTarget,
+          changeOrigin: true,
+          secure: false,
+        },
+        '/mm/loginrecords': {
+          target: authProxyTarget,
+          changeOrigin: true,
+          secure: false,
+        },
         '/mm': {
           target: apiProxyTarget,
           changeOrigin: true,

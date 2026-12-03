@@ -16,7 +16,7 @@
 │   ├── Controllers/     # Plans / Checkins / Files / Chat / Friends / Users / Changelog / Schedule / Telemetry / Feedback
 │   ├── Data/            # EF Core 实体与 DbContext
 │   ├── Hubs/            # SignalR ChatHub（/hubs/chat）
-│   ├── Infrastructure/  # RS256 本地验签、Redis 撤销中间件、认证反代、文件
+│   ├── Infrastructure/  # RS256 本地验签、Redis 撤销中间件、文件服务
 │   ├── Models/          # 请求/响应 DTO
 │   ├── Resources/       # 邮件模板、IP 归属地离线数据（ipTo/）、更新日志 Markdown（changelog/）
 │   └── appsettings.json # 配置模板（占位符，见下方「配置」）
@@ -47,10 +47,12 @@
 
 认证已从 api 拆成独立服务 `auth/`：
 
-- 生产：`api` 5210（业务 + 前端产物 + 认证代理）、`auth` 5212（RS256 签发 + JWKS），
+- 生产：`api` 5210（业务 + 前端产物）、`auth` 5212（RS256 签发 + JWKS），
   `https://auth.meowmemoirs.cn` 由 Cloudflare Tunnel 直达 auth。
-- **前端 URL 不变**：`/mm/auth/*`、`/mm/LoginRecords/*` 仍打 `https://meowmemoirs.cn`，
-  由 api 同源反代到 5212；web / uni-app / 小程序都不需要改接口地址。
+- **前端使用双基址**：业务接口走 `VITE_API_BASE_URL`（生产 `/` 同源），认证接口
+  `/mm/Auth/*`、`/mm/LoginRecords/*` 走 `VITE_AUTH_BASE_URL=https://auth.meowmemoirs.cn`
+  （web/uni-app 已适配；开发环境由 Vite 代理认证路径到 5212，浏览器仍同源）。
+  **api 不再代理认证接口**，`https://meowmemoirs.cn/mm/Auth/*` 返回 404。
 - **JWT 为 RS256**（`kid=meow-auth-1`）：api 只读 `~/.config/notebook/auth_rsa_public.pem`
   本地验签，业务请求不访问 auth；JWKS：`https://auth.meowmemoirs.cn/.well-known/jwks.json`。
 - **身份数据**：`users` / OAuth / 登录记录与设备 / 行为 / 黑名单在 `meow_identity`；
@@ -195,7 +197,7 @@ ASPNETCORE_ENVIRONMENT=Development \
   ConnectionStrings__Default='server=127.0.0.1;database=meow_identity;charset=utf8;uid=root;pwd=<密码>;port=3306' \
   dotnet run
 
-# 终端 2：api（5210；业务 + 认证代理）
+# 终端 2：api（5210；仅业务接口 + 前端产物；认证接口不在 api）
 cd api
 dotnet restore && dotnet build
 ASPNETCORE_ENVIRONMENT=Development dotnet run
@@ -203,7 +205,7 @@ ASPNETCORE_ENVIRONMENT=Development dotnet run
 
 - api：`http://localhost:5210`（见 `appsettings.json` 的 `Kestrel` 节）
 - auth：`http://localhost:5212`（`/healthz`、`/.well-known/jwks.json`、Swagger 仅 Development）
-- 路由前缀统一为 `/mm`：认证 `/mm/auth/*` 由 api 反代到 5212，业务 `/mm/Plans`、`/mm/Checkins` 等仍在 api
+- 路由前缀统一为 `/mm`：认证 `/mm/Auth/*`、`/mm/LoginRecords/*` 直连 auth（生产跨域、开发走 Vite 代理），业务 `/mm/Plans`、`/mm/Checkins` 等仍在 api
 - SignalR 中心：`/hubs/chat`
 - 开发环境用 `~/notebook-devstack.sh start dev` 会自动拉起 auth（runit 生产实例）与 api dev 5211。
 

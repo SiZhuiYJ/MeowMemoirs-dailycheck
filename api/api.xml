@@ -3169,34 +3169,6 @@
             </summary>
             <returns>用户 ID。</returns>
         </member>
-        <member name="T:api.Infrastructure.AuthServiceProxyMiddleware">
-             <summary>
-             把认证相关路径（<c>/mm/auth/*</c>、<c>/mm/LoginRecords/*</c>）反向代理到独立 auth 服务。
-            
-             <para>
-             设计目标：前端 URL 不变、同源、不需要 CORS 改动；api 只做透明转发，
-             认证逻辑与身份数据全部由 auth 服务负责。业务接口的 JWT 校验仍在 api 本地完成（RS256 公钥），
-             不会因为认证拆分而每个请求多一次 RPC。
-             </para>
-             </summary>
-        </member>
-        <member name="F:api.Infrastructure.AuthServiceProxyMiddleware.HttpClientName">
-            <summary>注册到 <see cref="T:System.Net.Http.IHttpClientFactory"/> 的命名客户端。</summary>
-        </member>
-        <member name="M:api.Infrastructure.AuthServiceProxyMiddleware.#ctor(Microsoft.AspNetCore.Http.RequestDelegate,System.Net.Http.IHttpClientFactory,Microsoft.Extensions.Logging.ILogger{api.Infrastructure.AuthServiceProxyMiddleware})">
-            <summary>
-            初始化代理中间件。
-            </summary>
-            <param name="next">下一个中间件。</param>
-            <param name="httpClientFactory">HTTP 客户端工厂。</param>
-            <param name="logger">日志。</param>
-        </member>
-        <member name="M:api.Infrastructure.AuthServiceProxyMiddleware.InvokeAsync(Microsoft.AspNetCore.Http.HttpContext)">
-            <summary>
-            命中认证路径则转发，否则继续执行后续中间件。
-            </summary>
-            <param name="context">HTTP 上下文。</param>
-        </member>
         <member name="T:api.Infrastructure.IChangelogService">
             <summary>
             更新日志读取服务：把随源码发布的 Markdown 文件解析成结构化版本条目。
