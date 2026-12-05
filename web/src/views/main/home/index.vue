@@ -186,7 +186,8 @@ function handleOpenCheckinFromDetail(): void {
       @select-plan="handleMobileCardSelect" @create="handleCreatePlan" />
 
     <MobileCalendarPage :selected-plan-id="selectedPlanId" :checkin-date="checkinDate" :mobile-mode="mobileMode"
-      :get-day-status-class="getDayStatusClass" :get-day-status-style="getDayStatusStyle"
+      :loading="calendarLoading" :get-day-status-class="getDayStatusClass"
+      :get-day-status-style="getDayStatusStyle"
       @update:checkin-date="(v: Date) => (checkinDate = v)" @back="handleMobileCalendarBack" @edit="handleEditPlan"
       @date-click="handleDateClick" />
 

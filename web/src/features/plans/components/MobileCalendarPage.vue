@@ -2,11 +2,14 @@
 
 import { usePlansStore } from "@/stores";
 import CalendarCell from "./CalendarCell.vue";
+import { useYearMonthPicker } from "@/features/plans/composables/useYearMonthPicker";
 
 interface Props {
   selectedPlanId: number | null;
   checkinDate: Date;
   mobileMode: "card" | "calendar";
+  /** 月历数据是否加载中：移动端同样要播放整块表体的加载动画 */
+  loading?: boolean;
   getDayStatusClass: (date: Date) => string;
   getDayStatusStyle: (date: Date) => string;
 }
@@ -21,7 +24,9 @@ interface Emits {
   (e: "dateClick", date: Date): void;
 }
 
-const props = defineProps<Props>();
+const props = withDefaults(defineProps<Props>(), {
+  loading: false,
+});
 const emit = defineEmits<Emits>();
 
 const localCheckinDate = computed({
@@ -35,6 +40,17 @@ const selectedPlan = computed(() => {
   if (props.selectedPlanId == null) return null;
   return plansStore.PlansItems.find((x) => x.id === props.selectedPlanId) ?? null;
 });
+
+// 年 / 月快速选择：移动端一屏只有一个月，只能一个月一个月翻的话跨年很不方便。
+// 选中的年月通过 localCheckinDate 回传 home，由 home 拉取对应年月数据（会走加载动画）。
+const {
+  monthOptions,
+  selectedYear,
+  selectedMonth,
+  yearOptions,
+  handleYearChange,
+  handleMonthChange,
+} = useYearMonthPicker(localCheckinDate);
 
 function handleDateClick(date: Date): void {
   emit("dateClick", date);
@@ -62,13 +78,34 @@ function getDayStatusClass(date: Date): string {
       </div>
     </div>
 
-    <el-calendar v-model="localCheckinDate">
-      <template #date-cell="{ data }">
-        <CalendarCell :date="data.date" :day-label="formatDayLabel(data.day)"
-          :status-class="getDayStatusClass(data.date)" :status-style="getDayStatusStyle(data.date)"
-          @click="handleDateClick" />
-      </template>
-    </el-calendar>
+    <!-- 年 / 月快速选择：跳转后 home 会加载对应年月的打卡数据 -->
+    <div class="mobile-month-toolbar">
+      <div class="month-jump" role="group" aria-label="选择年份和月份">
+        <el-select :model-value="selectedYear" class="year-select" size="small" aria-label="选择年份"
+          @change="handleYearChange">
+          <el-option v-for="year in yearOptions" :key="year" :label="`${year} 年`" :value="year" />
+        </el-select>
+        <el-select :model-value="selectedMonth" class="month-select" size="small" aria-label="选择月份"
+          @change="handleMonthChange">
+          <el-option v-for="month in monthOptions" :key="month" :label="`${month} 月`" :value="month" />
+        </el-select>
+      </div>
+      <!-- 移动端空间窄，加载提示用短文案；放不下时自动换行 -->
+      <span v-if="props.loading" class="calendar-loading-hint" role="status" aria-live="polite">
+        <span class="calendar-loading-spinner" aria-hidden="true"></span>
+        加载中…
+      </span>
+    </div>
+
+    <div class="calendar-shell" :class="{ 'is-loading': props.loading }" :aria-busy="props.loading">
+      <el-calendar v-model="localCheckinDate">
+        <template #date-cell="{ data }">
+          <CalendarCell :date="data.date" :day-label="formatDayLabel(data.day)"
+            :status-class="getDayStatusClass(data.date)" :status-style="getDayStatusStyle(data.date)"
+            @click="handleDateClick" />
+        </template>
+      </el-calendar>
+    </div>
 
     <div class="legend">
       <span class="dot success"></span> 正常打卡
@@ -79,6 +116,9 @@ function getDayStatusClass(date: Date): string {
 
 <style scoped lang="scss">
 @use "@/styles/responsive-mixins" as rp;
+
+// 说明：月历的加载动画（.calendar-shell / tbody 变暗呼吸 / 扫光）与加载提示样式
+// 是桌面和移动端共用的，统一放在 features/plans/style/index.scss 里。
 
 .mobile-calendar-page {
   padding: 12px;
@@ -127,6 +167,36 @@ function getDayStatusClass(date: Date): string {
     min-height: 44px;
     margin-left: 0;
   }
+}
+
+// 年 / 月选择条：单独占一行，避免和「返回 / 计划标题」挤在同一行
+.mobile-month-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.month-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+// 固定宽度，避免选中 "2025 年" / "12 月" 时按钮宽度跳动
+.year-select {
+  width: 88px;
+}
+
+.month-select {
+  width: 70px;
+}
+
+// 加载提示靠右；其余样式（图标、颜色、动画）走全局 plans 样式
+.calendar-loading-hint {
+  margin-left: auto;
 }
 
 .mobile-only {

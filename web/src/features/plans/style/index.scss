@@ -26,14 +26,6 @@ html[data-short="true"] {
     padding: 4px;
   }
 
-  // 月历加载骨架屏与真实格子保持同样的紧凑内边距。
-  // CalendarCell 里的骨架屏子元素是 scoped 样式（inset 8px），
-  // 这里靠 html[data-short] 的属性选择器提高特异性覆盖成 4px。
-  .cell-skeleton__face,
-  .cell-skeleton__day {
-    inset: 4px;
-  }
-
   // 图例也一并收：横屏手机上每一行纵向空间都很紧张
   .legend {
     margin-top: 4px;
@@ -111,5 +103,137 @@ html[data-short="true"] {
     height: 10px;
     border-radius: 999px;
     margin-right: 4px;
+  }
+}
+
+// ============================================================
+// 月历加载动画（桌面 / 移动端共用）
+//
+// 加载期间整块 tbody 统一做「变暗 + 呼吸」，再叠一层横向扫光，
+// 避免用户把还没加载出来的格子（尤其是红色的「错过」）当成最终结果；
+// 数据到位后整块表体淡入恢复，作为加载完成的过渡。
+// 组件侧只需要：外层包 .calendar-shell，加载中加 class="is-loading"。
+// ============================================================
+.calendar-shell {
+  position: relative;
+}
+
+.calendar-shell .el-calendar-table tbody {
+  transition: opacity 0.25s ease;
+}
+
+.calendar-shell.is-loading .el-calendar-table tbody {
+  opacity: 0.4;
+  // 数据还没到，不允许点开某天的详情（月份切换在表体外的 header 上，仍可操作）
+  pointer-events: none;
+  animation: calendar-tbody-loading 1.4s ease-in-out infinite;
+}
+
+@keyframes calendar-tbody-loading {
+  0%,
+  100% {
+    opacity: 0.4;
+  }
+
+  50% {
+    opacity: 0.26;
+  }
+}
+
+// 去饱和放在 table 上：部分浏览器对 tbody 应用 filter 不稳定。
+// 加载中把还没加载出来的状态色（红/绿/黄）压成灰色，不要以「最终状态」的样子出现。
+.calendar-shell .el-calendar-table {
+  transition: filter 0.25s ease;
+}
+
+.calendar-shell.is-loading .el-calendar-table {
+  filter: grayscale(0.9);
+}
+
+// 扫光层盖住整个日历表体：横向掠过的一道主题色高光，明确表达「正在加载」。
+// 只覆盖 .el-calendar__body（不含上方切换月份的 header），加载中仍可继续翻月。
+.calendar-shell .el-calendar__body {
+  position: relative;
+}
+
+.calendar-shell.is-loading .el-calendar__body::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  background-image: linear-gradient(
+    100deg,
+    transparent 30%,
+    var(--theme-color-soft) 50%,
+    transparent 70%
+  );
+  background-repeat: no-repeat;
+  background-size: 240% 100%;
+  animation: calendar-body-sweep 1.2s ease-in-out infinite;
+}
+
+@keyframes calendar-body-sweep {
+  from {
+    background-position: 160% 0;
+  }
+
+  to {
+    background-position: -60% 0;
+  }
+}
+
+// 标题行 / 工具条旁的加载提示
+.calendar-loading-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  animation: calendar-loading-hint-in 0.2s ease-out both;
+}
+
+.calendar-loading-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--theme-color-soft);
+  border-top-color: var(--theme-color-strong);
+  border-radius: 999px;
+  animation: calendar-loading-spin 0.7s linear infinite;
+}
+
+@keyframes calendar-loading-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes calendar-loading-hint-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+// 尊重「减少动态效果」的系统设置：保留变暗 + 文字提示，去掉持续动画与扫光
+@media (prefers-reduced-motion: reduce) {
+  .calendar-shell.is-loading .el-calendar-table tbody {
+    animation: none;
+  }
+
+  .calendar-shell.is-loading .el-calendar__body::after {
+    display: none;
+  }
+
+  .calendar-loading-hint,
+  .calendar-loading-spinner {
+    animation: none;
   }
 }

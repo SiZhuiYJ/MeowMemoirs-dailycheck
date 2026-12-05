@@ -3,11 +3,12 @@
 import PlanSidebar from "@/features/plans/components/PlanSidebar.vue";
 import CalendarCell from "./CalendarCell.vue";
 import { usePlansStore } from "@/stores";
+import { useYearMonthPicker } from "@/features/plans/composables/useYearMonthPicker";
 
 interface Props {
   // selectedPlanId: number | null;
   // checkinDate: Date;
-  /** 月历数据是否加载中：为 true 时格子渲染骨架屏，避免空白/默认状态被误读 */
+  /** 月历数据是否加载中：为 true 时整个日历表体播放加载动画，避免默认状态被误读 */
   loading?: boolean;
   getDayStatusClass: (date: Date) => string;
   getDayStatusStyle: (date: Date) => string;
@@ -50,59 +51,54 @@ function getDayStatusClass(date: Date): string {
   return props.getDayStatusClass(date);
 }
 
-/**
- * 数据加载完成后格子的入场延迟（毫秒）。
- * 按周几逐列错开，形成一道从左到右的淡入波纹，让「骨架屏 → 真实状态」的切换更柔和。
- */
-function getCellEnterDelay(date: Date): number {
-  const weekdayFromMonday = (date.getDay() + 6) % 7;
-  return weekdayFromMonday * 26;
-}
+// ——— 年 / 月快速选择（与移动端共用同一套逻辑） ———
+// 日历 header 的「上个月 / 下个月」只能一个月一个月翻，跨年份时很费劲。
+// 选中后直接改 checkinDate，由 home 的 watcher 拉取对应年月的数据（会走表体加载动画）。
+const {
+  monthOptions,
+  selectedYear,
+  selectedMonth,
+  yearOptions,
+  handleYearChange,
+  handleMonthChange,
+} = useYearMonthPicker(checkinDate);
 </script>
 
 <template>
   <main class="content desktop-only">
-    <PlanSidebar
-      :items="plansStore.PlansItems"
-      v-model:selected-id="selectedPlanId"
-      @create="emit('create')"
-    />
+    <PlanSidebar :items="plansStore.PlansItems" v-model:selected-id="selectedPlanId" @create="emit('create')" />
 
     <section class="main">
       <div class="calendar-header">
         <div class="header-row" v-if="selectedPlan">
-          <h2>{{ selectedPlan.title }}</h2>
+          <h2 :title="selectedPlan.title">{{ selectedPlan.title }}</h2>
           <button class="icon-btn" @click="emit('edit')">✎</button>
           <!-- 加载提示：网络慢时明确告诉用户数据还在路上，而不是让空格子看起来像「全错过了」 -->
-          <span
-            v-if="props.loading"
-            class="calendar-loading-hint"
-            role="status"
-            aria-live="polite"
-          >
+          <span v-if="props.loading" class="calendar-loading-hint" role="status" aria-live="polite">
             <span class="calendar-loading-spinner" aria-hidden="true"></span>
             正在加载月历数据…
           </span>
+          <!-- 年 / 月快速选择：跳转后 checkinDate 变化，home 会加载对应年月的打卡数据 -->
+          <div class="month-jump" role="group" aria-label="选择年份和月份">
+            <el-select :model-value="selectedYear" class="year-select" size="small" aria-label="选择年份"
+              @change="handleYearChange">
+              <el-option v-for="year in yearOptions" :key="year" :label="`${year} 年`" :value="year" />
+            </el-select>
+            <el-select :model-value="selectedMonth" class="month-select" size="small" aria-label="选择月份"
+              @change="handleMonthChange">
+              <el-option v-for="month in monthOptions" :key="month" :label="`${month} 月`" :value="month" />
+            </el-select>
+          </div>
         </div>
         <h2 v-else>请选择一个打卡计划</h2>
       </div>
 
-      <div
-        class="calendar-shell"
-        :class="{ 'is-loading': props.loading }"
-        :aria-busy="props.loading"
-      >
+      <div class="calendar-shell" :class="{ 'is-loading': props.loading }" :aria-busy="props.loading">
         <el-calendar v-model="checkinDate">
           <template #date-cell="{ data }">
-            <CalendarCell
-              :date="data.date"
-              :day-label="formatDayLabel(data.day)"
-              :enter-delay="getCellEnterDelay(data.date)"
-              :loading="props.loading"
-              :status-class="getDayStatusClass(data.date)"
-              :status-style="getDayStatusStyle(data.date)"
-              @click="handleDateClick"
-            />
+            <CalendarCell :date="data.date" :day-label="formatDayLabel(data.day)"
+              :status-class="getDayStatusClass(data.date)" :status-style="getDayStatusStyle(data.date)"
+              @click="handleDateClick" />
           </template>
         </el-calendar>
       </div>
@@ -118,6 +114,9 @@ function getCellEnterDelay(date: Date): number {
 
 <style scoped lang="scss">
 @use "@/styles/responsive-mixins" as rp;
+
+// 说明：月历的加载动画（.calendar-shell / tbody 变暗呼吸 / 扫光 / 加载提示）
+// 是桌面和移动端共用的，统一放在 features/plans/style/index.scss 里。
 
 .content {
   flex: 1;
@@ -138,89 +137,21 @@ function getCellEnterDelay(date: Date): number {
   margin-bottom: 8px;
 }
 
-// ——— 月历加载动画 ———
-// 加载期间每个格子由 CalendarCell 渲染 shimmer 骨架屏（避免空数据被误读成「错过打卡」），
-// 容器这里负责「加载中 / 数据到位」两种状态的切换，以及数据到位后的逐列淡入。
-.calendar-shell {
-  position: relative;
-}
-
-// 数据到位（loading 结束）时，格子执行一次淡入上浮。
-// 加载中会禁用这段动画，所以 `.is-loading` class 的移除本身就是触发点：
-// 从骨架屏切回真实状态时，格子按周几逐列（延迟来自 CalendarCell 的 enterDelay）浮现。
-.calendar-shell :deep(.el-calendar-table tbody td .el-calendar-day > div) {
-  animation: calendar-cell-in 0.3s ease-out both;
-}
-
-.calendar-shell.is-loading
-  :deep(.el-calendar-table tbody td .el-calendar-day > div) {
-  animation: none;
-}
-
-// 加载中的格子点击被骨架屏吞掉、不打开详情：去掉 Element Plus 的 hover 高亮和手型，
-// 避免看起来「能点」。
-.calendar-shell.is-loading :deep(.el-calendar-table .el-calendar-day:hover) {
-  background-color: transparent;
-  cursor: default;
-}
-
-@keyframes calendar-cell-in {
-  from {
-    opacity: 0;
-    transform: translateY(3px);
-  }
-
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-.calendar-loading-hint {
+.month-jump {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   margin-left: auto;
-  font-size: 11px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  animation: calendar-loading-hint-in 0.2s ease-out both;
+  flex-shrink: 0;
 }
 
-.calendar-loading-spinner {
-  width: 12px;
-  height: 12px;
-  border: 2px solid var(--theme-color-soft);
-  border-top-color: var(--theme-color-strong);
-  border-radius: 999px;
-  animation: calendar-loading-spin 0.7s linear infinite;
+// 年份 / 月份下拉。固定宽度，避免选中 "2025 年" / "12 月" 时宽度跳动。
+.year-select {
+  width: 96px;
 }
 
-@keyframes calendar-loading-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes calendar-loading-hint-in {
-  from {
-    opacity: 0;
-    transform: translateY(-2px);
-  }
-
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-// 尊重「减少动态效果」的系统设置：保留文字提示，去掉持续动画
-@media (prefers-reduced-motion: reduce) {
-  .calendar-shell :deep(.el-calendar-table tbody td .el-calendar-day > div),
-  .calendar-loading-hint,
-  .calendar-loading-spinner {
-    animation: none;
-  }
+.month-select {
+  width: 78px;
 }
 
 // 小屏紧凑密度：横屏手机（852x393）走的就是这套桌面结构，
@@ -237,6 +168,23 @@ function getCellEnterDelay(date: Date): number {
     h2 {
       font-size: 15px;
     }
+  }
+
+  // 横屏手机纵向空间紧张，年月下拉和标题行再收紧一点
+  .header-row {
+    gap: 8px;
+  }
+
+  .month-jump {
+    gap: 4px;
+  }
+
+  .year-select {
+    width: 86px;
+  }
+
+  .month-select {
+    width: 72px;
   }
 }
 
@@ -259,6 +207,14 @@ function getCellEnterDelay(date: Date): number {
   display: flex;
   align-items: center;
   gap: 12px;
+
+  // 标题可被压缩并单行省略：右侧放了加载提示和年月下拉，长标题不能再把布局撑开
+  h2 {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .icon-btn {
