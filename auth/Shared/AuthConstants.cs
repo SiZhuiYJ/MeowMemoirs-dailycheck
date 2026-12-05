@@ -61,5 +61,28 @@ public static class AuthConstants
 
         /// <summary>登录失败计数前缀：<c>auth:login:fail:{scope}:{hash}</c>。</summary>
         public const string LoginFailurePrefix = "auth:login:fail:";
+
+        /// <summary>
+        /// 设备会话当前刷新令牌的 jti 哈希：<c>auth:rt:{userId}:{sid}</c> = sha256(jti)。
+        /// 用于 refresh 轮换与重用检测（同一 sid 只认最后一次签发的 refresh 令牌）。
+        /// </summary>
+        public const string RefreshTokenPrefix = "auth:rt:";
+
+        /// <summary>
+        /// 上一枚刷新令牌 jti 哈希的短 TTL 宽限键：<c>auth:rt_prev:{userId}:{sid}</c>（120 秒）。
+        /// 多标签页/多请求并发刷新时命中它视为竞态而非重放。
+        /// </summary>
+        public const string RefreshTokenPreviousPrefix = "auth:rt_prev:";
+
+        /// <summary>
+        /// 会话首次签发时间（Unix 秒）：<c>auth:sess:{userId}:{sid}</c>，用于 30 天绝对会话上限。
+        /// </summary>
+        public const string SessionStartedPrefix = "auth:sess:";
+
+        /// <summary>登录验证码按 IP 限流前缀：<c>email:verify:ip:{sha256(ip)}</c>。</summary>
+        public const string EmailVerifyIpPrefix = "email:verify:ip:";
+
+        /// <summary>登录验证码全局发送量计数键：<c>email:verify:global</c>。</summary>
+        public const string EmailVerifyGlobalKey = "email:verify:global";
     }
 }

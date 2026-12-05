@@ -171,6 +171,8 @@ public class JwtTokenService(IOptions<JwtOptions> options, AuthKeyProvider keyPr
             ValidIssuer = _options.Issuer,
             ValidAudience = _options.Audience,
             IssuerSigningKey = keyProvider.PublicSecurityKey,
+            // 只接受 RS256：本服务签发的 refresh 令牌固定 RS256，防止算法混淆。
+            ValidAlgorithms = [SecurityAlgorithms.RsaSha256],
             ClockSkew = TimeSpan.FromMinutes(1)
         };
 

@@ -21,7 +21,7 @@
             • Redis集成：令牌状态管理、会话控制
             </remarks>
         </member>
-        <member name="M:MeowAuth.Controllers.AuthController.#ctor(MeowAuth.Data.IdentityDbContext,Microsoft.Extensions.Configuration.IConfiguration,MeowAuth.Infrastructure.IJwtTokenService,MeowAuth.Infrastructure.IVerificationCodeService,MeowAuth.Infrastructure.IWechatAuthService,MeowAuth.Infrastructure.ILoginRecordService,MeowAuth.Infrastructure.ILoginAttemptService,System.IServiceProvider)">
+        <member name="M:MeowAuth.Controllers.AuthController.#ctor(MeowAuth.Data.IdentityDbContext,Microsoft.Extensions.Configuration.IConfiguration,MeowAuth.Infrastructure.IJwtTokenService,MeowAuth.Infrastructure.IVerificationCodeService,MeowAuth.Infrastructure.IWechatAuthService,MeowAuth.Infrastructure.ILoginRecordService,MeowAuth.Infrastructure.ILoginAttemptService,MeowAuth.Infrastructure.RefreshTokenStore,System.IServiceProvider)">
             <summary>
             认证相关接口，提供完整的用户身份验证和账户管理功能。
             支持多种登录方式（邮箱密码、账号密码、邮箱验证码），实现双Token单点登录机制。
@@ -594,14 +594,20 @@
             <returns>当前令牌的 sid；读取失败返回 null。</returns>
         </member>
         <member name="M:MeowAuth.Controllers.AuthController.ReadPayloadString(System.String,System.String)">
-            <summary>
-            将访问令牌和刷新令牌存储到Redis
-            </summary>
-            <param name="userId">用户ID</param>
-            <param name="accessToken">访问令牌</param>
-            <param name="refreshToken">刷新令牌</param>
-            <summary>从原始 JWT 的 payload 读取签发时间 iat（秒）。</summary>
             <summary>从原始 JWT 的 payload 读取字符串声明（不依赖 claim 类型映射）。</summary>
+        </member>
+        <member name="M:MeowAuth.Controllers.AuthController.ReadIssuedAtEpoch(System.String)">
+            <summary>从原始 JWT 的 payload 读取签发时间 iat（秒）。</summary>
+        </member>
+        <member name="M:MeowAuth.Controllers.AuthController.StoreTokensInRedis(System.UInt64,System.String,System.String)">
+            <summary>
+            记录本次签发令牌的会话元数据到 Redis（注册/登录/微信/刷新/换绑/改资料/改账号名统一入口）：
+            当前 refresh 令牌 jti 的 SHA256（轮换 / 重用检测）与设备会话首次签发时间（30 天绝对上限）。
+            不再保存明文 access / refresh 令牌。
+            </summary>
+            <param name="userId">用户ID。</param>
+            <param name="accessToken">本次签发的访问令牌（不落 Redis，保留参数以兼容现有调用）。</param>
+            <param name="refreshToken">本次签发的刷新令牌（用于解析 sid / jti 元数据）。</param>
         </member>
         <member name="M:MeowAuth.Controllers.AuthController.DeleteTokensFromRedis(System.UInt64)">
             <summary>
@@ -609,6 +615,22 @@
             </summary>
             <param name="userId">用户ID</param>
             <returns></returns>
+        </member>
+        <member name="M:MeowAuth.Controllers.AuthController.TryUpgradePasswordHashAsync(MeowAuth.Data.User,System.String)">
+            <summary>
+            登录成功后按当前参数（v2 / 600k）渐进升级存量密码哈希。
+            失败只记录日志并回滚实体状态，绝不能影响本次登录成功。
+            </summary>
+            <param name="user">已通过密码校验的用户实体。</param>
+            <param name="plainPassword">本次登录使用的明文密码。</param>
+        </member>
+        <member name="M:MeowAuth.Controllers.AuthController.NormalizeAccountKey(MeowAuth.Data.User)">
+            <summary>
+            登录失败计数使用的账号维度：统一为「小写邮箱」，让邮箱登录与账号名登录共享同一个计数器。
+            邮箱为空时退回 userId，避免空 key 把不同用户混在一起。
+            </summary>
+            <param name="user">用户实体。</param>
+            <returns>用于失败计数的账号标识。</returns>
         </member>
         <member name="M:MeowAuth.Controllers.AuthController.BindWechat(MeowAuth.Models.WechatBindRequest,System.Threading.CancellationToken)">
             <summary>
@@ -1455,6 +1477,34 @@
             <param name="context">HTTP 上下文。</param>
             <returns>异步任务。</returns>
         </member>
+        <member name="T:MeowAuth.Infrastructure.HttpsEnforcementMiddleware">
+             <summary>
+             原点 HTTPS 强制中间件（对应审计 M2 / B1）：
+             认证服务由 Cloudflare Tunnel / 反向代理终止 TLS 后以明文 HTTP 转发到手机源站，
+             这里根据 <c>CF-Visitor</c> / <c>X-Forwarded-Proto</c> 还原客户端真实协议，
+             生产环境发现明文请求时返回 308 永久重定向到 HTTPS，避免绕过边缘 TLS / WAF。
+            
+             <para>
+             豁免：Development 环境、Host 为 localhost / 127.0.0.1 / ::1 的本地调试请求。
+             可通过 <c>Security:HttpsEnforcement:Enabled=false</c> 作为紧急开关（默认启用）。
+             </para>
+             </summary>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.HttpsEnforcementMiddleware.#ctor(Microsoft.AspNetCore.Http.RequestDelegate,Microsoft.Extensions.Configuration.IConfiguration,Microsoft.AspNetCore.Hosting.IWebHostEnvironment,Microsoft.Extensions.Logging.ILogger{MeowAuth.Infrastructure.HttpsEnforcementMiddleware})">
+            <summary>
+            初始化 HTTPS 强制中间件。
+            </summary>
+            <param name="next">下一个中间件。</param>
+            <param name="configuration">应用配置（读取紧急开关）。</param>
+            <param name="environment">宿主环境。</param>
+            <param name="logger">日志。</param>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.HttpsEnforcementMiddleware.InvokeAsync(Microsoft.AspNetCore.Http.HttpContext)">
+            <summary>
+            生产环境下把明文请求 308 重定向到 HTTPS；其它情况直接放行。
+            </summary>
+            <param name="context">HTTP 上下文。</param>
+        </member>
         <member name="T:MeowAuth.Infrastructure.IpAddressUtil">
             <summary>
             IP 地址归一化与内网 / 回环判定工具。
@@ -1823,24 +1873,99 @@
             <returns>截断后的字符串。</returns>
         </member>
         <member name="T:MeowAuth.Infrastructure.PasswordHasher">
-            <summary>
-            提供基于 PBKDF2 的密码哈希与验证功能。
-            </summary>
+             <summary>
+             提供基于 PBKDF2 的密码哈希与验证功能。
+            
+             <para>
+             哈希串带版本与迭代次数，便于随硬件升级平滑提参：
+             新格式为 <c>v2:{iterations}:{saltBase64}:{keyBase64}</c>；
+             兼容旧格式 <c>{saltBase64}:{keyBase64}</c>（固定 100k 次迭代，无版本信息）。
+             登录校验成功后调用 <see cref="M:MeowAuth.Infrastructure.PasswordHasher.NeedsRehash(System.String)"/> 判断是否需要按当前参数重算。
+             </para>
+             </summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.PasswordHasher.SaltSize">
+            <summary>随机盐字节数（16B / 128bit）。</summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.PasswordHasher.KeySize">
+            <summary>派生密钥字节数（32B / 256bit）。</summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.PasswordHasher.CurrentIterations">
+            <summary>当前版本的迭代次数：OWASP 2023 对 PBKDF2-HMAC-SHA256 的建议值（600k）。</summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.PasswordHasher.LegacyIterations">
+            <summary>旧版（无版本前缀）哈希的迭代次数，仅用于验证存量哈希。</summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.PasswordHasher.VersionPrefix">
+            <summary>当前哈希格式的版本前缀。</summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.PasswordHasher.MaxAcceptedIterations">
+            <summary>解析旧哈希时允许的最大迭代次数（防止被构造的超大迭代拖死 CPU）。</summary>
         </member>
         <member name="M:MeowAuth.Infrastructure.PasswordHasher.Hash(System.String)">
             <summary>
-            计算密码哈希并返回包含盐值的字符串表示。
+            计算密码哈希并返回包含版本、迭代次数与盐值的字符串表示。
             </summary>
             <param name="password">明文密码。</param>
-            <returns>包含盐值和密钥的 Base64 串，使用冒号分隔。</returns>
+            <returns><c>v2:{iterations}:{saltBase64}:{keyBase64}</c> 格式的哈希串。</returns>
         </member>
         <member name="M:MeowAuth.Infrastructure.PasswordHasher.Verify(System.String,System.String)">
             <summary>
-            验证明文密码是否与已存储的哈希匹配。
+            验证明文密码是否与已存储的哈希匹配（同时兼容旧版 2 段格式）。
             </summary>
             <param name="hash">存储的哈希字符串。</param>
             <param name="password">待验证的明文密码。</param>
             <returns>匹配返回 true，否则返回 false。</returns>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.PasswordHasher.NeedsRehash(System.String)">
+            <summary>
+            判断已存储的哈希是否需要按当前参数重算（旧格式 / 迭代次数低于当前版本时返回 true）。
+            登录成功后若返回 true，应使用本次明文密码重新 <see cref="M:MeowAuth.Infrastructure.PasswordHasher.Hash(System.String)"/> 并保存。
+            </summary>
+            <param name="hash">存储的哈希字符串。</param>
+            <returns>需要重算返回 true；已是当前或更高版本参数返回 false。</returns>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.PasswordHasher.TryParse(System.String,System.Byte[]@,System.Byte[]@,System.Int32@)">
+            <summary>
+            解析哈希串。支持：
+            新格式 <c>v2:{iterations}:{saltBase64}:{keyBase64}</c>（4 段）；
+            旧格式 <c>{saltBase64}:{keyBase64}</c>（2 段，固定 100k 次迭代）。
+            </summary>
+            <param name="hash">存储的哈希字符串。</param>
+            <param name="salt">解析出的盐。</param>
+            <param name="key">解析出的派生密钥。</param>
+            <param name="iterations">解析出的迭代次数。</param>
+            <returns>解析成功返回 true。</returns>
+        </member>
+        <member name="T:MeowAuth.Infrastructure.PasswordPolicy">
+             <summary>
+             密码强度策略：注册 / 修改密码等「设置新密码」的入口统一调用。
+            
+             <para>
+             规则（对应审计 AUTH-06 / M9）：
+             长度 8..128、不允许全部为数字、不允许命中常见弱口令黑名单。
+             只做服务器端最低限度的强度约束，不要求大小写/符号组合，避免影响现有用户可用性。
+             </para>
+             </summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.PasswordPolicy.MinLength">
+            <summary>密码最小长度。</summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.PasswordPolicy.MaxLength">
+            <summary>密码最大长度（限制 PBKDF2 输入长度，避免超长输入占用 CPU）。</summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.PasswordPolicy.WeakPasswords">
+            <summary>
+            常见弱口令黑名单（大小写不敏感）。
+            覆盖纯数字连号 / 键盘序 / 常见英文弱口令等高频撞库字典。
+            </summary>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.PasswordPolicy.Validate(System.String)">
+            <summary>
+            校验密码是否满足最低强度要求。
+            </summary>
+            <param name="password">待设置的明文密码。</param>
+            <returns>通过返回 null；不通过返回可直接展示给用户的中文错误文案。</returns>
         </member>
         <member name="T:MeowAuth.Infrastructure.RedisTokenValidationMiddleware">
             <summary>
@@ -1877,6 +2002,217 @@
         <member name="M:MeowAuth.Infrastructure.RedisTokenValidationMiddleware.InvokeAsync(Microsoft.AspNetCore.Http.HttpContext)">
             <summary>
             处理当前请求：校验令牌类型与签名，再查账号级 / 设备级撤销标记。
+            </summary>
+            <param name="context">HTTP 上下文。</param>
+        </member>
+        <member name="T:MeowAuth.Infrastructure.RefreshTokenCheckStatus">
+            <summary>
+            刷新令牌校验结果状态（refresh 轮换 / 重用检测 / 绝对会话上限）。
+            </summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.RefreshTokenCheckStatus.Skipped">
+            <summary>Redis 未启用或令牌缺少 sid/jti（旧格式）：跳过轮换校验，保持原有可用性。</summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.RefreshTokenCheckStatus.Valid">
+            <summary>与当前设备记录一致：正常轮换。</summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.RefreshTokenCheckStatus.Grace">
+            <summary>命中上一枚 jti 的 120 秒宽限键：多标签并发刷新竞态，放行。</summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.RefreshTokenCheckStatus.NotTracked">
+            <summary>该设备还没有轮换元数据（升级前的旧令牌）：允许一次，随后补写。</summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.RefreshTokenCheckStatus.SessionExpired">
+            <summary>会话已超过 30 天绝对上限：必须重新登录。</summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.RefreshTokenCheckStatus.ReplayDetected">
+            <summary>检测到已使用过的刷新令牌被重放：已撤销该设备会话。</summary>
+        </member>
+        <member name="T:MeowAuth.Infrastructure.RefreshTokenCheck">
+            <summary>
+            刷新令牌校验结果。
+            </summary>
+            <param name="Status">校验状态。</param>
+            <param name="SessionAge">当前设备会话已持续的时长（未知时为 null）。</param>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.RefreshTokenCheck.#ctor(MeowAuth.Infrastructure.RefreshTokenCheckStatus,System.Nullable{System.TimeSpan})">
+            <summary>
+            刷新令牌校验结果。
+            </summary>
+            <param name="Status">校验状态。</param>
+            <param name="SessionAge">当前设备会话已持续的时长（未知时为 null）。</param>
+        </member>
+        <member name="P:MeowAuth.Infrastructure.RefreshTokenCheck.Status">
+            <summary>校验状态。</summary>
+        </member>
+        <member name="P:MeowAuth.Infrastructure.RefreshTokenCheck.SessionAge">
+            <summary>当前设备会话已持续的时长（未知时为 null）。</summary>
+        </member>
+        <member name="P:MeowAuth.Infrastructure.RefreshTokenCheck.IsAllowed">
+            <summary>是否允许继续刷新。</summary>
+        </member>
+        <member name="T:MeowAuth.Infrastructure.RefreshTokenStore">
+             <summary>
+             刷新令牌轮换与设备会话元数据存储（Redis 可选）。
+            
+             <para>
+             每个设备会话（<c>userId + sid</c>）维护三个键：
+             <c>auth:rt:{userId}:{sid}</c>（当前 refresh 令牌 jti 的 SHA256，TTL=refreshDays+1 天）、
+             <c>auth:rt_prev:{userId}:{sid}</c>（上一枚 jti 哈希，TTL 120 秒，并发宽限）、
+             <c>auth:sess:{userId}:{sid}</c>（会话首次签发 Unix 秒，TTL 30 天，绝对上限）。
+             </para>
+            
+             <para>
+             兼容策略：Redis 未启用、或旧令牌没有 sid/jti 元数据时返回 <see cref="F:MeowAuth.Infrastructure.RefreshTokenCheckStatus.Skipped"/>，
+             不改变原有刷新行为；已签发的旧令牌首次刷新时会被补写元数据（<see cref="F:MeowAuth.Infrastructure.RefreshTokenCheckStatus.NotTracked"/>）。
+             </para>
+             </summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.RefreshTokenStore.MaxSessionDays">
+            <summary>设备会话的绝对上限（天）：超过后必须重新登录，刷新不能无限续期。</summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.RefreshTokenStore.PreviousTokenGraceTtl">
+            <summary>并发宽限键的存活时间（秒）。</summary>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.RefreshTokenStore.#ctor(System.IServiceProvider,Microsoft.Extensions.Configuration.IConfiguration)">
+            <summary>
+            初始化刷新令牌存储。Redis 未启用时所有方法自动跳过（保持原有可用性）。
+            </summary>
+            <param name="services">根服务容器，用于惰性取出可选的 Redis 连接。</param>
+            <param name="configuration">应用配置（读取刷新令牌有效期）。</param>
+        </member>
+        <member name="P:MeowAuth.Infrastructure.RefreshTokenStore.IsEnabled">
+            <summary>是否启用了 Redis 元数据存储（禁用时轮换校验全部跳过）。</summary>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.RefreshTokenStore.ReadSessionId(System.String)">
+            <summary>
+            从原始 JWT 的 payload 读取设备会话标识（<c>sid</c>），不校验签名。
+            </summary>
+            <param name="rawToken">原始 JWT 字符串。</param>
+            <returns>sid；读取失败返回 null。</returns>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.RefreshTokenStore.ReadJti(System.String)">
+            <summary>
+            从原始 JWT 的 payload 读取令牌唯一标识（<c>jti</c>），不校验签名。
+            </summary>
+            <param name="rawToken">原始 JWT 字符串。</param>
+            <returns>jti；读取失败返回 null。</returns>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.RefreshTokenStore.ValidateAsync(System.UInt64,System.String,System.String,System.Threading.CancellationToken)">
+            <summary>
+            校验本次刷新令牌是否允许继续使用（轮换 / 重用检测 / 30 天绝对上限）。
+            检测到重放时会顺手撤销该设备会话，调用方直接返回 401 即可。
+            </summary>
+            <param name="userId">用户 ID。</param>
+            <param name="sid">设备会话标识（从旧 refresh 令牌 payload 读取）。</param>
+            <param name="jti">本次 refresh 令牌的 jti。</param>
+            <param name="cancellationToken">取消标记。</param>
+            <returns>校验结果；<see cref="P:MeowAuth.Infrastructure.RefreshTokenCheck.IsAllowed"/> 为 false 时应拒绝刷新。</returns>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.RefreshTokenStore.RecordPreviousAsync(System.UInt64,System.String,System.String,System.Threading.CancellationToken)">
+            <summary>
+            刷新成功后，把「刚用掉的旧 refresh 令牌 jti」写入 120 秒并发宽限键。
+            必须在写入新令牌记录之前调用。
+            </summary>
+            <param name="userId">用户 ID。</param>
+            <param name="sid">设备会话标识。</param>
+            <param name="previousJti">本次刷新用掉的旧令牌 jti。</param>
+            <param name="cancellationToken">取消标记。</param>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.RefreshTokenStore.TrackIssuedAsync(System.UInt64,System.String,System.String,System.Threading.CancellationToken)">
+            <summary>
+            记录一次签发（登录/刷新/资料更新等所有发放入口）：写当前 refresh 令牌 jti 哈希，
+            并在会话第一次出现时写入 30 天绝对上限的会话起点（SET NX，刷新不会重置）。
+            </summary>
+            <param name="userId">用户 ID。</param>
+            <param name="sid">设备会话标识。</param>
+            <param name="jti">新签发 refresh 令牌的 jti。</param>
+            <param name="cancellationToken">取消标记。</param>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.RefreshTokenStore.RevokeSessionAsync(System.String,System.Threading.CancellationToken)">
+            <summary>
+            撤销单个设备会话（新 / 旧两套前缀同时写，保证回滚到旧版本时登出仍然生效）。
+            </summary>
+            <param name="sid">设备会话标识。</param>
+            <param name="cancellationToken">取消标记。</param>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.RefreshTokenStore.WriteRevokedBeforeAsync(System.UInt64,System.Int64,System.Threading.CancellationToken)">
+            <summary>
+            写入账号级「全端下线」撤销时间戳（新 / 旧两套前缀同时写）。
+            签发时间早于该时间戳的 access / refresh 令牌立即失效。
+            </summary>
+            <param name="userId">用户 ID。</param>
+            <param name="revokedBeforeEpoch">撤销时间戳（Unix 秒）。</param>
+            <param name="cancellationToken">取消标记。</param>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.RefreshTokenStore.HashJti(System.String)">
+            <summary>对 jti 做 SHA256（hex 小写）：Redis 中不保存可直接重放的令牌标识原文。</summary>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.RefreshTokenStore.ReadPayloadString(System.String,System.String)">
+            <summary>从原始 JWT 的 payload 读取字符串声明（不依赖 claim 类型映射，也不校验签名）。</summary>
+        </member>
+        <member name="T:MeowAuth.Infrastructure.RequestSchemeUtil">
+            <summary>
+            请求协议与主机判定工具：认证服务部署在 Cloudflare Tunnel / 反向代理之后，
+            TLS 在边缘终止，进程内看到的始终是明文 HTTP，因此必须识别转发头还原真实协议。
+            </summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.RequestSchemeUtil.CfVisitorHeader">
+            <summary>Cloudflare 边缘写入的 <c>CF-Visitor</c> 头名。</summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.RequestSchemeUtil.ForwardedProtoHeader">
+            <summary>标准反向代理转发协议头名。</summary>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.RequestSchemeUtil.IsHttps(Microsoft.AspNetCore.Http.HttpContext)">
+            <summary>
+            判断本次请求在「客户端 → 边缘」这一跳是否为 HTTPS。
+            依次读取 <c>CF-Visitor</c> 的 scheme、<c>X-Forwarded-Proto</c> 第一段，最后回退到连接的 TLS 状态。
+            </summary>
+            <param name="context">HTTP 上下文。</param>
+            <returns>HTTPS 返回 true。</returns>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.RequestSchemeUtil.IsLocalHost(Microsoft.AspNetCore.Http.HttpContext)">
+            <summary>
+            判断请求的 Host 是否为本地开发地址（localhost / 127.0.0.1 / ::1）。
+            仅用于「原点 HTTPS 强制」的豁免，避免开发调试被重定向。
+            </summary>
+            <param name="context">HTTP 上下文。</param>
+            <returns>本地主机返回 true。</returns>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.RequestSchemeUtil.BuildHttpsUrl(Microsoft.AspNetCore.Http.HttpContext)">
+            <summary>
+            根据真实协议与 Host 构造 HTTPS 绝对地址（用于 308 重定向）。
+            </summary>
+            <param name="context">HTTP 上下文。</param>
+            <returns>HTTPS 绝对 URL。</returns>
+        </member>
+        <member name="T:MeowAuth.Infrastructure.SecurityHeadersMiddleware">
+             <summary>
+             安全响应头中间件（对应审计 M1 / B1）：
+             统一补齐 <c>nosniff</c>、<c>X-Frame-Options</c>、<c>Referrer-Policy</c>、<c>Permissions-Policy</c>，
+             并在请求经边缘 HTTPS 到达时补 <c>Strict-Transport-Security</c>（HSTS）。
+            
+             <para>
+             认证服务只返回 JSON / 邮件重定向，不承载 HTML 文档，因此不下发 CSP（由 web 前端与 api 各自负责）；
+             HSTS 只在 HTTPS 请求上下发，避免本地明文调试被浏览器缓存后无法回退。
+             </para>
+             </summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.SecurityHeadersMiddleware.HstsValue">
+            <summary>HSTS 有效期：180 天（与实施方案一致，先短后长便于回滚）。</summary>
+        </member>
+        <member name="F:MeowAuth.Infrastructure.SecurityHeadersMiddleware.PermissionsPolicyValue">
+            <summary>Permissions-Policy：默认禁用认证服务用不到的浏览器能力。</summary>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.SecurityHeadersMiddleware.#ctor(Microsoft.AspNetCore.Http.RequestDelegate)">
+            <summary>
+            初始化安全响应头中间件。
+            </summary>
+            <param name="next">下一个中间件。</param>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.SecurityHeadersMiddleware.InvokeAsync(Microsoft.AspNetCore.Http.HttpContext)">
+            <summary>
+            为所有响应写入安全响应头，然后继续请求管道。
             </summary>
             <param name="context">HTTP 上下文。</param>
         </member>
@@ -1920,12 +2256,13 @@
             邮箱验证码发送与校验服务接口。
             </summary>
         </member>
-        <member name="M:MeowAuth.Infrastructure.IVerificationCodeService.SendCodeAsync(System.String,System.String,System.Threading.CancellationToken)">
+        <member name="M:MeowAuth.Infrastructure.IVerificationCodeService.SendCodeAsync(System.String,System.String,System.String,System.Threading.CancellationToken)">
             <summary>
-            发送邮箱验证码并应用频率限制。
+            发送邮箱验证码并应用「目标邮箱 + 来源 IP + 全局」三级频率限制。
             </summary>
             <param name="email">目标邮箱地址。</param>
             <param name="actionType">操作类型（如：注册、登录等）。</param>
+            <param name="clientIp">来源客户端真实 IP；未知时传 null（此时只应用邮箱与全局维度）。</param>
             <param name="cancellationToken">取消操作标记。</param>
             <returns>发送结果状态。</returns>
         </member>
@@ -1952,12 +2289,13 @@
             <param name="configuration">应用配置对象。</param>
             <param name="redis">可选的 Redis 连接多路复用器。</param>
         </member>
-        <member name="M:MeowAuth.Infrastructure.VerificationCodeService.SendCodeAsync(System.String,System.String,System.Threading.CancellationToken)">
+        <member name="M:MeowAuth.Infrastructure.VerificationCodeService.SendCodeAsync(System.String,System.String,System.String,System.Threading.CancellationToken)">
             <summary>
-            发送邮箱验证码并应用频率限制。
+            发送邮箱验证码并应用「目标邮箱 + 来源 IP + 全局」三级频率限制。
             </summary>
             <param name="email">目标邮箱地址。</param>
             <param name="actionType">操作类型（如：注册、登录等）。</param>
+            <param name="clientIp">来源客户端真实 IP；未知时传 null。</param>
             <param name="cancellationToken">取消操作标记。</param>
             <returns>发送结果状态。</returns>
         </member>
@@ -1969,6 +2307,36 @@
             <param name="code">用户提交的验证码。</param>
             <param name="cancellationToken">取消操作标记。</param>
             <returns>校验结果状态。</returns>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.VerificationCodeService.GetIpLimitKey(System.String)">
+            <summary>来源 IP 维度的小时级计数键：<c>email:verify:ip:{sha256(ip)}</c>（key 中不落明文 IP）。</summary>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.VerificationCodeService.HashIp(System.String)">
+            <summary>对 IP 做 SHA256（hex 小写），避免把客户端 IP 明文写进缓存键。</summary>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.VerificationCodeService.TryConsumeRedisQuotaAsync(StackExchange.Redis.IDatabase,System.String,System.Int32)">
+            <summary>
+            Redis 小时级配额：首次 INCR 时设置 1 小时 TTL，超过上限返回 false（不重置窗口）。
+            </summary>
+            <param name="db">Redis 数据库。</param>
+            <param name="key">配额键。</param>
+            <param name="limit">小时上限。</param>
+            <returns>未超限返回 true；已超限返回 false。</returns>
+        </member>
+        <member name="M:MeowAuth.Infrastructure.VerificationCodeService.TryConsumeMemoryQuota(System.String,System.Int32)">
+            <summary>内存版小时级配额（Redis 未启用时的兜底），按固定窗口计数。</summary>
+            <param name="key">配额键。</param>
+            <param name="limit">小时上限。</param>
+            <returns>未超限返回 true；已超限返回 false。</returns>
+        </member>
+        <member name="T:MeowAuth.Infrastructure.VerificationCodeService.QuotaCounter">
+            <summary>内存配额计数器：固定窗口内累计次数。</summary>
+        </member>
+        <member name="P:MeowAuth.Infrastructure.VerificationCodeService.QuotaCounter.Count">
+            <summary>窗口内已发送次数。</summary>
+        </member>
+        <member name="P:MeowAuth.Infrastructure.VerificationCodeService.QuotaCounter.WindowEndsAt">
+            <summary>当前固定窗口的结束时间（UTC）。</summary>
         </member>
         <member name="T:MeowAuth.Models.RegisterRequest">
             <summary>
@@ -2550,6 +2918,29 @@
         </member>
         <member name="F:MeowAuth.Shared.AuthConstants.RedisKeys.LoginFailurePrefix">
             <summary>登录失败计数前缀：<c>auth:login:fail:{scope}:{hash}</c>。</summary>
+        </member>
+        <member name="F:MeowAuth.Shared.AuthConstants.RedisKeys.RefreshTokenPrefix">
+            <summary>
+            设备会话当前刷新令牌的 jti 哈希：<c>auth:rt:{userId}:{sid}</c> = sha256(jti)。
+            用于 refresh 轮换与重用检测（同一 sid 只认最后一次签发的 refresh 令牌）。
+            </summary>
+        </member>
+        <member name="F:MeowAuth.Shared.AuthConstants.RedisKeys.RefreshTokenPreviousPrefix">
+            <summary>
+            上一枚刷新令牌 jti 哈希的短 TTL 宽限键：<c>auth:rt_prev:{userId}:{sid}</c>（120 秒）。
+            多标签页/多请求并发刷新时命中它视为竞态而非重放。
+            </summary>
+        </member>
+        <member name="F:MeowAuth.Shared.AuthConstants.RedisKeys.SessionStartedPrefix">
+            <summary>
+            会话首次签发时间（Unix 秒）：<c>auth:sess:{userId}:{sid}</c>，用于 30 天绝对会话上限。
+            </summary>
+        </member>
+        <member name="F:MeowAuth.Shared.AuthConstants.RedisKeys.EmailVerifyIpPrefix">
+            <summary>登录验证码按 IP 限流前缀：<c>email:verify:ip:{sha256(ip)}</c>。</summary>
+        </member>
+        <member name="F:MeowAuth.Shared.AuthConstants.RedisKeys.EmailVerifyGlobalKey">
+            <summary>登录验证码全局发送量计数键：<c>email:verify:global</c>。</summary>
         </member>
         <member name="T:MeowAuth.Shared.MeowJwt">
              <summary>

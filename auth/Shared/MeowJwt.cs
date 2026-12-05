@@ -59,6 +59,10 @@ public static class MeowJwt
             var rsa = RSA.Create();
             rsa.ImportFromPem(File.ReadAllText(ResolvePath(publicKeyPath)));
             parameters.IssuerSigningKey = new RsaSecurityKey(rsa) { KeyId = keyId };
+
+            // 显式限定只接受 RS256：避免未来引入多 key / JWKS 时被「算法混淆」类攻击
+            // （例如用对称密钥冒充 RSA 公钥验签）绕过校验。
+            parameters.ValidAlgorithms = [SecurityAlgorithms.RsaSha256];
             return parameters;
         }
 

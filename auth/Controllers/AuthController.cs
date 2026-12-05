@@ -8,6 +8,7 @@ using MeowAuth.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
@@ -39,6 +40,7 @@ public class AuthController(
     IWechatAuthService wechatAuthService,
     ILoginRecordService loginRecordService,
     ILoginAttemptService loginAttemptService,
+    RefreshTokenStore refreshTokenStore,
     IServiceProvider services) : ControllerBase
 {
     readonly IdentityDbContext _db = db;
@@ -48,6 +50,8 @@ public class AuthController(
     readonly IWechatAuthService _wechatAuthService = wechatAuthService;
     readonly ILoginRecordService _loginRecordService = loginRecordService;
     readonly ILoginAttemptService _loginAttemptService = loginAttemptService;
+    // refresh 令牌轮换 / 重用检测 / 30 天绝对会话上限（Redis 未启用时自动跳过）。
+    readonly RefreshTokenStore _refreshTokenStore = refreshTokenStore;
     // Redis 是可选的：在构造时从容器惰性取出，避免「Redis:Enabled=false」时
     // MVC 控制器激活（ActivatorUtilities）因工厂返回 null 而报「无法解析服务」。
     readonly IDatabase? _redisDb = services.GetService<IConnectionMultiplexer>()?.GetDatabase();
@@ -81,11 +85,17 @@ public class AuthController(
     /// <response code="409">邮箱或账号名已被注册</response>
     [HttpPost("register")]
     [AllowAnonymous]
+    [EnableRateLimiting("login")]
     public async Task<ActionResult<AuthResponse>> Register(RegisterRequest request, CancellationToken cancellationToken)
     {
         var normalizedEmail = request.Email.Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(normalizedEmail) || string.IsNullOrWhiteSpace(request.Password))
             return BadRequest("邮箱和密码不能为空");
+
+        // 密码强度策略（8..128、非纯数字、弱口令黑名单）：注册即校验，避免弱口令入库。
+        var passwordPolicyError = PasswordPolicy.Validate(request.Password);
+        if (passwordPolicyError != null)
+            return BadRequest(passwordPolicyError);
 
         if (string.IsNullOrWhiteSpace(request.Code))
             return BadRequest("需要验证码");
@@ -165,6 +175,7 @@ public class AuthController(
     /// <response code="401">认证失败，邮箱或密码错误，或账号被禁用</response>
     [HttpPost("login")]
     [AllowAnonymous]
+    [EnableRateLimiting("login")]
     public async Task<ActionResult<AuthResponse>> Login(LoginRequest request)
     {
         var normalizedEmail = request.Email.Trim().ToLowerInvariant();
@@ -193,6 +204,10 @@ public class AuthController(
 
         // 登录成功：清空该账号的失败计数（IP 维度保留）。
         await _loginAttemptService.ResetAccountAsync(normalizedEmail);
+
+        // 旧格式（2 段 100k）或低迭代次数的哈希在登录成功后渐进升级到 v2（600k）。
+        // 升级失败只记日志，绝不能影响本次登录成功。
+        await TryUpgradePasswordHashAsync(user, request.Password);
 
         var tokens = _jwtTokenService.GenerateTokens(user);
 
@@ -233,36 +248,52 @@ public class AuthController(
     /// <response code="401">认证失败，账号或密码错误，或账号被禁用</response>
     [HttpPost("login-account")]
     [AllowAnonymous]
+    [EnableRateLimiting("login")]
     public async Task<ActionResult<AuthResponse>> LoginByAccount(AccountLoginRequest request)
     {
-        var UserAccount = request.UserAccount.Trim();
-        if (string.IsNullOrWhiteSpace(UserAccount))
+        var userAccount = request.UserAccount.Trim();
+        if (string.IsNullOrWhiteSpace(userAccount))
             return BadRequest("用户名不能为空");
 
         var clientIp = ClientContextResolver.ResolveClientIp(HttpContext);
 
-        // 防暴力破解：账号维度按用户名计数，与邮箱登录使用同一套阈值。
-        var limit = await _loginAttemptService.CheckAsync(UserAccount, clientIp);
+        // 防暴力破解：查用户之前先用输入账号做一次锁定检查，保持「查不到用户」与
+        // 「密码错误」返回同一文案的防枚举行为。
+        var limit = await _loginAttemptService.CheckAsync(userAccount, clientIp);
         if (!limit.IsAllowed)
             return LoginRateLimited(limit.RetryAfter);
 
-        var user = await _db.Users.SingleOrDefaultAsync(x => x.UserAccount == UserAccount && !x.IsDeleted);
+        var user = await _db.Users.SingleOrDefaultAsync(x => x.UserAccount == userAccount && !x.IsDeleted);
         if (user == null)
         {
-            await _loginAttemptService.RecordFailureAsync(UserAccount, clientIp);
+            await _loginAttemptService.RecordFailureAsync(userAccount, clientIp);
             return Unauthorized("用户名或密码错误");
         }
+
+        // 关键：查到用户后统一改用「邮箱（小写归一）」作为账号维度计数，
+        // 与 /login 邮箱入口共享同一套失败计数，避免「邮箱入口被锁后改走账号入口继续猜密码」。
+        var accountKey = NormalizeAccountKey(user);
+
+        var accountLimit = await _loginAttemptService.CheckAsync(accountKey, clientIp);
+        if (!accountLimit.IsAllowed)
+            return LoginRateLimited(accountLimit.RetryAfter);
 
         if (user.Status == false)
             return Unauthorized("账号已被禁用");
 
         if (!PasswordHasher.Verify(user.PasswordHash, request.Password))
         {
-            await _loginAttemptService.RecordFailureAsync(UserAccount, clientIp);
+            await _loginAttemptService.RecordFailureAsync(accountKey, clientIp);
             return Unauthorized("用户名或密码错误");
         }
 
-        await _loginAttemptService.ResetAccountAsync(UserAccount);
+        // 登录成功：清空邮箱维度（与 Login 一致）以及用户名维度的失败计数。
+        await _loginAttemptService.ResetAccountAsync(accountKey);
+        if (!string.Equals(accountKey, userAccount, StringComparison.OrdinalIgnoreCase))
+            await _loginAttemptService.ResetAccountAsync(userAccount);
+
+        // 旧格式（2 段 100k）或低迭代次数的哈希渐进升级到 v2（600k）；失败不影响登录。
+        await TryUpgradePasswordHashAsync(user, request.Password);
 
         var tokens = _jwtTokenService.GenerateTokens(user);
 
@@ -304,6 +335,7 @@ public class AuthController(
     /// <response code="409">微信账号已注册或用户名冲突</response>
     [HttpPost("wechat/register")]
     [AllowAnonymous]
+    [EnableRateLimiting("login")]
     public async Task<ActionResult<AuthResponse>> RegisterByWechat(WechatRegisterRequest request, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.Code))
@@ -390,6 +422,7 @@ public class AuthController(
     /// <response code="404">微信账号未注册</response>
     [HttpPost("wechat/login")]
     [AllowAnonymous]
+    [EnableRateLimiting("login")]
     public async Task<ActionResult<AuthResponse>> LoginByWechat(WechatLoginRequest request, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.Code))
@@ -446,6 +479,7 @@ public class AuthController(
     /// <response code="401">微信授权失败</response>
     [HttpPost("wechat/login-auto")]
     [AllowAnonymous]
+    [EnableRateLimiting("login")]
     public async Task<ActionResult<AuthResponse>> LoginAutoByWechat(WechatLoginAutoRequest request, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.Code))
@@ -569,6 +603,7 @@ public class AuthController(
     /// <response code="404">邮箱未注册</response>
     [HttpPost("login-email-code")]
     [AllowAnonymous]
+    [EnableRateLimiting("login")]
     public async Task<ActionResult<AuthResponse>> LoginByEmailCode(EmailCodeLoginRequest request, CancellationToken cancellationToken)
     {
         var normalizedEmail = request.Email.Trim().ToLowerInvariant();
@@ -637,6 +672,7 @@ public class AuthController(
     /// <response code="401">刷新令牌无效、过期或用户状态异常</response>
     [HttpPost("refresh")]
     [AllowAnonymous]
+    [EnableRateLimiting("refresh")]
     public async Task<ActionResult<AuthResponse>> Refresh(RefreshTokenRequest request)
     {
         var principal = _jwtTokenService.ValidateRefreshToken(request.RefreshToken);
@@ -658,13 +694,9 @@ public class AuthController(
         if (_redisDb == null)
             return Unauthorized("服务端会话存储未启用，无法刷新登录状态");
 
-        // 只校验「刷新令牌本身有效（签名/typ/7天有效期）+ 未被撤销」，
-        // 不再要求它与 Redis 中存的那一枚完全相等：
-        // 否则手机和电脑同时在线时，任一端刷新都会把另一端的刷新令牌顶掉，
-        // 另一端就只能被判「登录过期」而被强制登出。
-        //
-        // 撤销键同时读新 / 旧两套（改前缀前的历史数据也认），一次 MGET 四个键。
+        // 沿用旧刷新令牌里的 sid / jti：刷新不等于新设备。
         var sid = ReadPayloadString(request.RefreshToken, "sid");
+        var jti = ReadPayloadString(request.RefreshToken, "jti");
         var sidSuffix = string.IsNullOrWhiteSpace(sid) ? "__none__" : sid;
         var revokedValues = await _redisDb.StringGetAsync(new RedisKey[]
         {
@@ -691,11 +723,30 @@ public class AuthController(
             return Unauthorized("该设备已退出登录，请重新登录");
         }
 
+        // 刷新令牌轮换 + 重用检测 + 30 天绝对会话上限（B4）。
+        // 必须在生成新 token 之前完成：检测到重放时不能签发任何新令牌。
+        // 兼容：Redis 未启用 / 旧令牌没有元数据时 Validate 返回 Skipped，保持原有可用性。
+        var rotationCheck = await _refreshTokenStore.ValidateAsync(userId, sid, jti);
+        switch (rotationCheck.Status)
+        {
+            case RefreshTokenCheckStatus.SessionExpired:
+                return Unauthorized("登录状态已超过最长有效期，请重新登录");
+            case RefreshTokenCheckStatus.ReplayDetected:
+                return Unauthorized("登录状态已失效，请重新登录");
+        }
+
         // 沿用旧刷新令牌里的 sid：刷新不等于新设备，
         // 否则「登出当前设备」在刷新一次之后就失效了。
         var tokens = _jwtTokenService.GenerateTokens(user, sid);
 
-        // 更新Redis中的令牌
+        // 轮换：正常路径先把刚用掉的旧 jti 写入 120 秒并发宽限键，再写新令牌元数据。
+        // Grace 分支说明：命中宽限说明 prev 键已经是这枚旧 jti，若这里再写一次会把
+        // 宽限 TTL 一直续期（同一枚被盗旧令牌每隔 <120s 用一次就能永久绕过重用检测）；
+        // 因此只有非 Grace 才写 prev，宽限窗口从「真正发生轮换」时开始计 120 秒，到点后重用即判重放。
+        if (rotationCheck.Status != RefreshTokenCheckStatus.Grace)
+            await _refreshTokenStore.RecordPreviousAsync(user.Id, sid, jti);
+
+        // 更新Redis中的令牌元数据（jti 哈希 / 会话起点，不再存明文 token）
         await StoreTokensInRedis(user.Id, tokens.AccessToken, tokens.RefreshToken);
 
         return Ok(CreateAuthResponse(user, tokens));
@@ -740,11 +791,20 @@ public class AuthController(
     /// <response code="429">请求过于频繁，超出频率限制</response>
     [HttpPost("email-code")]
     [AllowAnonymous]
+    [EnableRateLimiting("email-code")]
     public async Task<ActionResult> SendEmailCode(SendEmailCodeRequest request, CancellationToken cancellationToken)
     {
         var email = request.Email.Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(email))
             return BadRequest("邮箱不能为空");
+
+        // 先做格式与长度校验：非法地址既不查库也不触发 SMTP 发信（对应审计 AUTH-03 / G4）。
+        // RFC 5321 的地址总长度上限是 254，避免超长输入进入 SMTP 客户端。
+        if (email.Length > 254)
+            return BadRequest("邮箱地址过长");
+
+        if (!System.Net.Mail.MailAddress.TryCreate(email, out _))
+            return BadRequest("邮箱格式不正确");
 
         var actionTypeKey = string.IsNullOrWhiteSpace(request.ActionType)
             ? "register"
@@ -793,7 +853,10 @@ public class AuthController(
             _ => "验证"
         };
 
-        var status = await _verificationCodeService.SendCodeAsync(email, actionLabel, cancellationToken);
+        // 来源 IP：用于 VerificationCodeService 的「10 次/小时/IP」与全站小时配额，
+        // 防止脚本对不同邮箱循环调用导致 SMTP 配额/发信域声誉被滥用。
+        var clientIp = ClientContextResolver.ResolveClientIp(HttpContext);
+        var status = await _verificationCodeService.SendCodeAsync(email, actionLabel, clientIp, cancellationToken);
 
         return status switch
         {
@@ -979,6 +1042,11 @@ public class AuthController(
         if (string.IsNullOrWhiteSpace(request.NewPassword))
             return BadRequest("新密码不能为空");
 
+        // 密码强度策略（8..128、非纯数字、弱口令黑名单）：与注册共用同一套规则。
+        var passwordPolicyError = PasswordPolicy.Validate(request.NewPassword);
+        if (passwordPolicyError != null)
+            return BadRequest(passwordPolicyError);
+
         var hasOldPassword = !string.IsNullOrWhiteSpace(request.OldPassword);
         var hasCode = !string.IsNullOrWhiteSpace(request.Code);
         if (!hasOldPassword && !hasCode)
@@ -1141,6 +1209,16 @@ public class AuthController(
             // 并发换绑到同一邮箱时由唯一索引兜底。
             return Conflict("该邮箱已被使用");
         }
+
+        // 换绑邮箱是敏感操作：撤销其它设备的会话（对应审计 AUTH-09 / M11），
+        // 避免令牌被窃取后换绑攻击者邮箱、旧会话却继续有效。
+        // revoked_before 取 now-5：给「紧接着同一秒签发的新令牌 iat=now」留出安全边界，
+        // 保证当前设备重新签发的令牌不会被误判为已撤销。
+        var revokedBeforeEpoch = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 5;
+        await _refreshTokenStore.WriteRevokedBeforeAsync(user.Id, revokedBeforeEpoch, cancellationToken);
+
+        // 其它设备的登录记录标记为已退出；当前设备随后会重新记录一条登录。
+        await _loginRecordService.MarkLoggedOutAsync(user.Id, null, cancellationToken);
 
         // 沿用当前请求的 sid：换绑邮箱不是新设备登录，避免「当前登录」记录错位。
         var tokens = _jwtTokenService.GenerateTokens(user, GetCurrentSessionId());
@@ -1483,6 +1561,7 @@ public class AuthController(
     [HttpPost]
     [AllowAnonymous]
     [Route("validate-account")]
+    [EnableRateLimiting("validate-account")]
     public async Task<ActionResult> ValidateAccount(string UserAccount, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(UserAccount))
@@ -1523,13 +1602,6 @@ public class AuthController(
         return ReadPayloadString(rawToken, "sid");
     }
 
-    /// <summary>
-    /// 将访问令牌和刷新令牌存储到Redis
-    /// </summary>
-    /// <param name="userId">用户ID</param>
-    /// <param name="accessToken">访问令牌</param>
-    /// <param name="refreshToken">刷新令牌</param>
-    /// <summary>从原始 JWT 的 payload 读取签发时间 iat（秒）。</summary>
     /// <summary>从原始 JWT 的 payload 读取字符串声明（不依赖 claim 类型映射）。</summary>
     static string? ReadPayloadString(string rawToken, string claimName)
     {
@@ -1548,6 +1620,7 @@ public class AuthController(
         }
     }
 
+    /// <summary>从原始 JWT 的 payload 读取签发时间 iat（秒）。</summary>
     static long? ReadIssuedAtEpoch(string rawToken)
     {
         try
@@ -1572,18 +1645,29 @@ public class AuthController(
         }
     }
 
+    /// <summary>
+    /// 记录本次签发令牌的会话元数据到 Redis（注册/登录/微信/刷新/换绑/改资料/改账号名统一入口）：
+    /// 当前 refresh 令牌 jti 的 SHA256（轮换 / 重用检测）与设备会话首次签发时间（30 天绝对上限）。
+    /// 不再保存明文 access / refresh 令牌。
+    /// </summary>
+    /// <param name="userId">用户ID。</param>
+    /// <param name="accessToken">本次签发的访问令牌（不落 Redis，保留参数以兼容现有调用）。</param>
+    /// <param name="refreshToken">本次签发的刷新令牌（用于解析 sid / jti 元数据）。</param>
     private async Task StoreTokensInRedis(ulong userId, string accessToken, string refreshToken)
     {
         if (_redisDb == null)
             return;
 
-        // 存储访问令牌，设置过期时间 从appsettings获取更合理的过期时间
-        var accessTokenExpiry = _config.GetValue<int>("jwt:AccessTokenMinutes", 1); // 默认值30
-        await _redisDb.StringSetAsync($"access_token:{userId}", accessToken, TimeSpan.FromMinutes(accessTokenExpiry));
+        // B5：不再写入明文 access_token:{uid} / refresh_token:{uid}（审计 AUTH-24 / M12）。
+        // 只保存 refresh 令牌 jti 的 SHA256 与该设备会话的首次签发时间；
+        // Redis 泄露时既拿不到可直接重放的原始令牌，也保留了轮换 / 重用检测所需的元数据。
+        var sid = RefreshTokenStore.ReadSessionId(refreshToken);
+        var jti = RefreshTokenStore.ReadJti(refreshToken);
+        await _refreshTokenStore.TrackIssuedAsync(userId, sid, jti);
 
-        // 存储刷新令牌，设置过期时间
-        var refreshTokenExpiry = _config.GetValue<int>("jwt:RefreshTokenDays", 7); // 默认值7
-        await _redisDb.StringSetAsync($"refresh_token:{userId}", refreshToken, TimeSpan.FromDays(refreshTokenExpiry));
+        // 顺手清理升级前残留的明文令牌键（老版本写入过，现在已无任何读取方）。
+        await _redisDb.KeyDeleteAsync($"access_token:{userId}");
+        await _redisDb.KeyDeleteAsync($"refresh_token:{userId}");
     }
 
     /// <summary>
@@ -1596,15 +1680,53 @@ public class AuthController(
         if (_redisDb == null)
             return;
 
+        // 明文令牌键已不再写入（B5）；这里顺手清理升级前残留的历史键。
         await _redisDb.KeyDeleteAsync($"access_token:{userId}");
         await _redisDb.KeyDeleteAsync($"refresh_token:{userId}");
         // 写入撤销时间戳：签发时间早于它的 access/refresh 令牌全部立即失效。
         // 这就是「登出即时生效」的实现（对同一账号的所有端同时生效）。
         // 新键是权威键；旧键一起写，保证回滚到旧版本时全端下线仍然生效。
         var revokedBeforeEpoch = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        await _redisDb.StringSetAsync($"{AuthConstants.RedisKeys.RevokedBeforePrefix}{userId}", revokedBeforeEpoch);
-        await _redisDb.StringSetAsync($"{AuthConstants.RedisKeys.LegacyRevokedBeforePrefix}{userId}", revokedBeforeEpoch);
+        await _refreshTokenStore.WriteRevokedBeforeAsync(userId, revokedBeforeEpoch);
     }
+
+    /// <summary>
+    /// 登录成功后按当前参数（v2 / 600k）渐进升级存量密码哈希。
+    /// 失败只记录日志并回滚实体状态，绝不能影响本次登录成功。
+    /// </summary>
+    /// <param name="user">已通过密码校验的用户实体。</param>
+    /// <param name="plainPassword">本次登录使用的明文密码。</param>
+    private async Task TryUpgradePasswordHashAsync(User user, string plainPassword)
+    {
+        if (!PasswordHasher.NeedsRehash(user.PasswordHash))
+            return;
+
+        var originalHash = user.PasswordHash;
+        try
+        {
+            user.PasswordHash = PasswordHasher.Hash(plainPassword);
+            await _db.SaveChangesAsync();
+            Console.WriteLine($"[Auth] 密码哈希已升级到 v2 user={user.Id}");
+        }
+        catch (Exception ex)
+        {
+            // 回滚字段值：避免失败后实体保持 Modified 状态，让后续 SaveChanges 反复失败
+            // 或把旧哈希写回去失败，从而影响本次登录。
+            user.PasswordHash = originalHash;
+            Console.WriteLine($"[Auth] 密码哈希升级失败（忽略，不影响登录） user={user.Id}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 登录失败计数使用的账号维度：统一为「小写邮箱」，让邮箱登录与账号名登录共享同一个计数器。
+    /// 邮箱为空时退回 userId，避免空 key 把不同用户混在一起。
+    /// </summary>
+    /// <param name="user">用户实体。</param>
+    /// <returns>用于失败计数的账号标识。</returns>
+    static string NormalizeAccountKey(User user)
+        => string.IsNullOrWhiteSpace(user.Email)
+            ? $"uid:{user.Id}"
+            : user.Email.Trim().ToLowerInvariant();
 
     /// <summary>
     /// 微信绑定接口，将当前登录用户与微信账号进行绑定。

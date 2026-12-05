@@ -1,8 +1,10 @@
 using System;
+using System.Threading.RateLimiting;
 using MeowAuth.Data;
 using MeowAuth.Infrastructure;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
@@ -18,10 +20,17 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 });
 
 #region 跨域配置
-var corsOrigins = builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ??
-    (builder.Environment.IsDevelopment()
-        ? ["http://localhost:5173", "http://127.0.0.1:5173"]
-        : Array.Empty<string>());
+// 生产只允许 https 生产域名（B9 / D4）：appsettings 里已删除 localhost 条目。
+// 开发环境额外并入 Vite 本地源，保证 `dotnet run` 调试时跨域可用，且不会漂移到生产构建。
+var configuredCorsOrigins = builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ?? [];
+var corsOrigins = configuredCorsOrigins;
+if (builder.Environment.IsDevelopment())
+{
+    corsOrigins = configuredCorsOrigins
+        .Concat(["http://localhost:5173", "http://127.0.0.1:5173"])
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+}
 
 builder.Services.AddCors(options =>
 {
@@ -103,6 +112,8 @@ builder.Services.AddScoped<IEmailService, EmailService>();
 builder.Services.AddScoped<IVerificationCodeService, VerificationCodeService>();
 // 登录失败计数 / 锁定（防暴力破解）：Redis 优先，内存兜底。
 builder.Services.AddSingleton<ILoginAttemptService, LoginAttemptService>();
+// refresh 令牌轮换 / 重用检测 / 30 天绝对会话上限（Redis 未启用时自动跳过）。
+builder.Services.AddSingleton<RefreshTokenStore>();
 
 // 与 api 共用同一个 Redis：撤销键 auth:revoked_before: / auth:revoked_sid: 不变。
 builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
@@ -119,6 +130,99 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
 
     return ConnectionMultiplexer.Connect(connectionString);
 });
+#endregion
+
+#region 速率限制配置（B9）
+// 统一按「真实客户端 IP」分区限流：直连方是回环/私网（反向代理 / Cloudflare Tunnel）时
+// 由 ClientContextResolver 读取 CF-Connecting-IP / X-Forwarded-For，还原真实来源。
+// 全局限流兜底所有端点；登录 / 验证码 / 刷新 / 账号可用性用命名策略给更严阈值。
+var rateLimitSection = builder.Configuration.GetSection("Security:RateLimiting");
+var globalPerMinute = Math.Max(1, rateLimitSection.GetValue<int?>("GlobalPerMinute") ?? 120);
+var loginPerMinute = Math.Max(1, rateLimitSection.GetValue<int?>("LoginPerMinute") ?? 10);
+var emailCodePerMinute = Math.Max(1, rateLimitSection.GetValue<int?>("EmailCodePerMinute") ?? 5);
+var refreshPerMinute = Math.Max(1, rateLimitSection.GetValue<int?>("RefreshPerMinute") ?? 30);
+var validateAccountPerMinute = Math.Max(1, rateLimitSection.GetValue<int?>("ValidateAccountPerMinute") ?? 20);
+
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+    // 全局兜底：每个真实客户端 IP 每分钟最多 globalPerMinute 次请求。
+    options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            ResolveRateLimitPartitionKey(httpContext),
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = globalPerMinute,
+                Window = TimeSpan.FromMinutes(1),
+                AutoReplenishment = true,
+                QueueLimit = 0
+            }));
+
+    // 登录 / 注册 / 微信登录：10 次/分钟/IP。
+    options.AddPolicy("login", httpContext => RateLimitPartition.GetFixedWindowLimiter(
+        ResolveRateLimitPartitionKey(httpContext),
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = loginPerMinute,
+            Window = TimeSpan.FromMinutes(1),
+            AutoReplenishment = true,
+            QueueLimit = 0
+        }));
+
+    // 匿名发信接口：5 次/分钟/IP（与 VerificationCodeService 的 10 次/小时/IP 叠加）。
+    options.AddPolicy("email-code", httpContext => RateLimitPartition.GetFixedWindowLimiter(
+        ResolveRateLimitPartitionKey(httpContext),
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = emailCodePerMinute,
+            Window = TimeSpan.FromMinutes(1),
+            AutoReplenishment = true,
+            QueueLimit = 0
+        }));
+
+    // 刷新令牌：30 次/分钟/IP（多标签页同时刷新也不易误伤）。
+    options.AddPolicy("refresh", httpContext => RateLimitPartition.GetFixedWindowLimiter(
+        ResolveRateLimitPartitionKey(httpContext),
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = refreshPerMinute,
+            Window = TimeSpan.FromMinutes(1),
+            AutoReplenishment = true,
+            QueueLimit = 0
+        }));
+
+    // 账号名可用性探测：20 次/分钟/IP（注册流程会调用，避免把正常用户限死）。
+    options.AddPolicy("validate-account", httpContext => RateLimitPartition.GetFixedWindowLimiter(
+        ResolveRateLimitPartitionKey(httpContext),
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = validateAccountPerMinute,
+            Window = TimeSpan.FromMinutes(1),
+            AutoReplenishment = true,
+            QueueLimit = 0
+        }));
+
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+        {
+            var seconds = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds));
+            context.HttpContext.Response.Headers.RetryAfter = seconds.ToString();
+        }
+
+        await context.HttpContext.Response.WriteAsJsonAsync(new
+        {
+            code = "rate_limited",
+            message = "请求过于频繁，请稍后再试"
+        }, cancellationToken);
+    };
+});
+
+// 限流分区键：真实客户端 IP（解析失败时归入 unknown 分区，避免匿名请求绕过分区）。
+static string ResolveRateLimitPartitionKey(HttpContext httpContext)
+    => ClientContextResolver.ResolveClientIp(httpContext) ?? "unknown";
 #endregion
 
 #region 登录记录与 GeoIP 服务配置
@@ -175,9 +279,19 @@ builder.Services.AddAuthorization();
 
 var app = builder.Build();
 
+#region 安全响应头 / 原点 HTTPS 强制（B1）
+// 先补安全头（含 308 重定向响应也要带），再按转发头还原真实协议。
+app.UseMiddleware<SecurityHeadersMiddleware>();
+app.UseMiddleware<HttpsEnforcementMiddleware>();
+#endregion
+
 #region 配置CORS
 app.UseCors("MyCors");
 #endregion
+
+// 限流需要按端点元数据（[EnableRateLimiting]）选择命名策略，因此放在 UseRouting 之后。
+app.UseRouting();
+app.UseRateLimiter();
 
 app.UseMiddleware<GlobalExceptionMiddleware>();
 app.UseMiddleware<RedisTokenValidationMiddleware>();
@@ -251,5 +365,26 @@ app.MapGet("/.well-known/openid-configuration", (IConfiguration configuration) =
 
 // 启动即校验密钥：配置缺失 / PEM 不可读时直接失败，避免带病上线后签发不出 token。
 _ = app.Services.GetRequiredService<AuthKeyProvider>();
+
+#region 生产环境启动强校验（B8）
+// 与密钥 fail-fast 一致：生产环境不允许「静默降级」——
+// 缺公钥（无法本地验签 / JWKS 不可用）或缺 Redis（撤销与 refresh 轮换失效）时拒绝启动。
+if (app.Environment.IsProduction())
+{
+    var jwtSection = app.Configuration.GetSection("Jwt");
+
+    if (string.IsNullOrWhiteSpace(jwtSection.GetValue<string>("PrivateKeyPath")))
+        throw new InvalidOperationException(
+            "Production 环境必须配置 Jwt:PrivateKeyPath（RSA 私钥 PEM 路径）");
+
+    if (string.IsNullOrWhiteSpace(jwtSection.GetValue<string>("PublicKeyPath")))
+        throw new InvalidOperationException(
+            "Production 环境必须配置 Jwt:PublicKeyPath（RSA 公钥 PEM 路径）");
+
+    if (!(app.Configuration.GetValue<bool?>("Redis:Enabled") ?? false))
+        throw new InvalidOperationException(
+            "Production 环境必须启用 Redis（Redis:Enabled=true），否则登出/改密撤销与 refresh 轮换无法生效");
+}
+#endregion
 
 app.Run();

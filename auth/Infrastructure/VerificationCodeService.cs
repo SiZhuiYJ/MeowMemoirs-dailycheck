@@ -1,5 +1,6 @@
 using System;
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using StackExchange.Redis;
@@ -48,13 +49,14 @@ public enum VerifyCodeStatus
 public interface IVerificationCodeService
 {
     /// <summary>
-    /// 发送邮箱验证码并应用频率限制。
+    /// 发送邮箱验证码并应用「目标邮箱 + 来源 IP + 全局」三级频率限制。
     /// </summary>
     /// <param name="email">目标邮箱地址。</param>
     /// <param name="actionType">操作类型（如：注册、登录等）。</param>
+    /// <param name="clientIp">来源客户端真实 IP；未知时传 null（此时只应用邮箱与全局维度）。</param>
     /// <param name="cancellationToken">取消操作标记。</param>
     /// <returns>发送结果状态。</returns>
-    Task<SendCodeStatus> SendCodeAsync(string email, string? actionType, CancellationToken cancellationToken = default);
+    Task<SendCodeStatus> SendCodeAsync(string email, string? actionType, string? clientIp, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 校验指定邮箱的验证码是否有效。
@@ -78,6 +80,10 @@ public class VerificationCodeService : IVerificationCodeService
     readonly TimeSpan _codeTtl;
     readonly TimeSpan _sendLimitTtl;
     readonly int _maxVerifyAttempts;
+    // 验证码发送的「来源 IP / 全局」小时级配额（对应审计 AUTH-03 / G4）。
+    readonly int _ipHourLimit;
+    readonly int _globalHourLimit;
+    readonly TimeSpan _quotaWindow = TimeSpan.FromHours(1);
     readonly object _memoryLock = new();
 
     /// <summary>
@@ -98,6 +104,11 @@ public class VerificationCodeService : IVerificationCodeService
         var rateLimitSeconds = emailSection.GetValue<int?>("RateLimitSeconds") ?? 60;
         _maxVerifyAttempts = Math.Max(1, emailSection.GetValue<int?>("MaxVerifyAttempts") ?? 5);
 
+        // 来源 IP / 全局发信量上限：默认 10 次/小时/IP、120 次/小时/全站，可被配置覆盖。
+        var sendLimits = emailSection.GetSection("SendLimits");
+        _ipHourLimit = Math.Max(1, sendLimits.GetValue<int?>("IpPerHour") ?? 10);
+        _globalHourLimit = Math.Max(1, sendLimits.GetValue<int?>("GlobalPerHour") ?? 120);
+
         _codeTtl = TimeSpan.FromMinutes(expiryMinutes);
         _sendLimitTtl = TimeSpan.FromSeconds(rateLimitSeconds);
 
@@ -107,13 +118,14 @@ public class VerificationCodeService : IVerificationCodeService
     }
 
     /// <summary>
-    /// 发送邮箱验证码并应用频率限制。
+    /// 发送邮箱验证码并应用「目标邮箱 + 来源 IP + 全局」三级频率限制。
     /// </summary>
     /// <param name="email">目标邮箱地址。</param>
     /// <param name="actionType">操作类型（如：注册、登录等）。</param>
+    /// <param name="clientIp">来源客户端真实 IP；未知时传 null。</param>
     /// <param name="cancellationToken">取消操作标记。</param>
     /// <returns>发送结果状态。</returns>
-    public async Task<SendCodeStatus> SendCodeAsync(string email, string? actionType, CancellationToken cancellationToken = default)
+    public async Task<SendCodeStatus> SendCodeAsync(string email, string? actionType, string? clientIp, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(email))
             throw new ArgumentException("Email is required", nameof(email));
@@ -130,6 +142,23 @@ public class VerificationCodeService : IVerificationCodeService
             var acquired = await db.StringSetAsync(limitKey, "1", _sendLimitTtl, When.NotExists);
             if (!acquired)
                 return SendCodeStatus.TooFrequent;
+
+            // 在「目标邮箱」维度之外再加两层小时级配额：
+            //   • email:verify:ip:{sha256(ip)}：单个来源 IP 每小时最多 _ipHourLimit 封（防邮件轰炸）；
+            //   • email:verify:global：全站每小时最多 _globalHourLimit 封（防 SMTP 配额被耗尽）。
+            var ipAllowed = true;
+            if (!string.IsNullOrWhiteSpace(clientIp))
+                ipAllowed = await TryConsumeRedisQuotaAsync(db, GetIpLimitKey(clientIp), _ipHourLimit);
+
+            var globalAllowed = ipAllowed
+                && await TryConsumeRedisQuotaAsync(db, AuthConstants.RedisKeys.EmailVerifyGlobalKey, _globalHourLimit);
+
+            if (!ipAllowed || !globalAllowed)
+            {
+                // 没有真正发信：释放邮箱维度的 60 秒锁，避免用户被「未发送却被锁」二次惩罚。
+                await db.KeyDeleteAsync(limitKey);
+                return SendCodeStatus.TooFrequent;
+            }
 
             var codeKey = GetCodeKey(normalized);
             var code = GenerateCode(6);
@@ -160,6 +189,17 @@ public class VerificationCodeService : IVerificationCodeService
                     return SendCodeStatus.TooFrequent;
 
                 _memoryCache.Set(limitKey, 1, _sendLimitTtl);
+            }
+
+            var ipAllowed = string.IsNullOrWhiteSpace(clientIp)
+                || TryConsumeMemoryQuota(GetIpLimitKey(clientIp), _ipHourLimit);
+            var globalAllowed = ipAllowed
+                && TryConsumeMemoryQuota(AuthConstants.RedisKeys.EmailVerifyGlobalKey, _globalHourLimit);
+
+            if (!ipAllowed || !globalAllowed)
+            {
+                _memoryCache.Remove(limitKey);
+                return SendCodeStatus.TooFrequent;
             }
 
             var code = GenerateCode(6);
@@ -281,6 +321,70 @@ public class VerificationCodeService : IVerificationCodeService
     static string GetFailKey(string normalizedEmail)
     {
         return "email:verify:fail:" + normalizedEmail;
+    }
+
+    /// <summary>来源 IP 维度的小时级计数键：<c>email:verify:ip:{sha256(ip)}</c>（key 中不落明文 IP）。</summary>
+    static string GetIpLimitKey(string clientIp)
+    {
+        return AuthConstants.RedisKeys.EmailVerifyIpPrefix + HashIp(clientIp);
+    }
+
+    /// <summary>对 IP 做 SHA256（hex 小写），避免把客户端 IP 明文写进缓存键。</summary>
+    static string HashIp(string clientIp)
+    {
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(clientIp.Trim()))).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// Redis 小时级配额：首次 INCR 时设置 1 小时 TTL，超过上限返回 false（不重置窗口）。
+    /// </summary>
+    /// <param name="db">Redis 数据库。</param>
+    /// <param name="key">配额键。</param>
+    /// <param name="limit">小时上限。</param>
+    /// <returns>未超限返回 true；已超限返回 false。</returns>
+    static async Task<bool> TryConsumeRedisQuotaAsync(IDatabase db, string key, int limit)
+    {
+        var count = await db.StringIncrementAsync(key);
+        if (count == 1)
+        {
+            // 只在第一次创建 key 时设置过期，后续 INCR 不重置窗口，
+            // 避免攻击者靠持续请求把 1 小时窗口无限续期。
+            await db.KeyExpireAsync(key, TimeSpan.FromHours(1));
+        }
+
+        return count <= limit;
+    }
+
+    /// <summary>内存版小时级配额（Redis 未启用时的兜底），按固定窗口计数。</summary>
+    /// <param name="key">配额键。</param>
+    /// <param name="limit">小时上限。</param>
+    /// <returns>未超限返回 true；已超限返回 false。</returns>
+    bool TryConsumeMemoryQuota(string key, int limit)
+    {
+        lock (_memoryLock)
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (!_memoryCache.TryGetValue<QuotaCounter>(key, out var counter) ||
+                counter == null ||
+                counter.WindowEndsAt <= now)
+            {
+                counter = new QuotaCounter { WindowEndsAt = now.Add(_quotaWindow) };
+            }
+
+            counter.Count++;
+            _memoryCache.Set(key, counter, counter.WindowEndsAt - now);
+            return counter.Count <= limit;
+        }
+    }
+
+    /// <summary>内存配额计数器：固定窗口内累计次数。</summary>
+    sealed class QuotaCounter
+    {
+        /// <summary>窗口内已发送次数。</summary>
+        public long Count { get; set; }
+
+        /// <summary>当前固定窗口的结束时间（UTC）。</summary>
+        public DateTimeOffset WindowEndsAt { get; set; }
     }
 
     static string GenerateCode(int length)
