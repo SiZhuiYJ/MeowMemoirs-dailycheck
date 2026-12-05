@@ -5,6 +5,7 @@ using api.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using System;
@@ -25,11 +26,38 @@ namespace api.Controllers;
 [ApiController]
 [Route("mm/[controller]")]
 [Authorize]
-public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubContext) : ControllerBase
+public class ChatController(
+    DailyCheckDbContext db,
+    IHubContext<ChatHub> hubContext,
+    ChatConnectionRegistry chatConnections) : ControllerBase
 {
     readonly DailyCheckDbContext _db = db;
     readonly IHubContext<ChatHub> _hubContext = hubContext;
-    static readonly HashSet<string> AllowedMessageTypes = new(["text", "image", "video", "audio", "file", "system"]);
+    readonly ChatConnectionRegistry _chatConnections = chatConnections;
+
+    /// <summary>
+    /// 客户端允许发送的消息类型。
+    /// <c>system</c> 只能由服务端内部生成（踢人 / 邀请 / 解散等系统通知），
+    /// 开放给客户端会被用来伪造「系统通知」做钓鱼（见审计 M-02）。
+    /// </summary>
+    static readonly HashSet<string> AllowedMessageTypes = new(["text", "image", "video", "audio", "file"]);
+
+    /// <summary>文本消息最大长度（DB content 为 text，按产品上限收紧）。</summary>
+    const int MaxMessageContentLength = 4000;
+
+    /// <summary>消息 Extra（JSON）序列化后的最大长度，防止超长元数据写库。</summary>
+    const int MaxMessageExtraLength = 4096;
+
+    /// <summary>群标题最大长度（DB title 为 varchar(128)）。</summary>
+    const int MaxConversationTitleLength = 128;
+
+    /// <summary>会话头像 key / 申请附言等短文本上限（DB 为 varchar(255) / varchar(512)）。</summary>
+    const int MaxAvatarKeyLength = 512;
+    const int MaxReasonLength = 255;
+
+    /// <summary>新建 / 邀请时一次最多处理的成员数（与群成员上限 500 对齐）。</summary>
+    const int MaxMemberLimit = 500;
+
 
     /// <summary>
     /// 创建新的聊天会话（单聊或群聊）。
@@ -39,17 +67,29 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
     /// <param name="request">创建会话请求参数，包含会话类型、标题、头像及成员列表。</param>
     /// <returns>创建成功的会话详细信息。</returns>
     [HttpPost("conversations")]
+    [EnableRateLimiting("write")]
     public async Task<ActionResult<ConversationDetailDto>> CreateConversation(CreateConversationRequest request)
     {
         var userId = GetUserId();
         var conversationType = (request.ConversationType ?? string.Empty).Trim().ToLowerInvariant();
         if (conversationType is not ("direct" or "group"))
-            return BadRequest(new { message = "conversationType 娴犲懏鏁幐?direct 閹?group" });
+            return BadRequest(new { message = "conversationType 只能是 direct 或 group" });
+
+        // 输入上限：成员数 / 群标题 / 头像 key 直接对应 DB 列宽，超限提前 400，避免写库异常变成 500。
+        request.MemberUserIds ??= new List<ulong>();
+        if ((request.Title ?? string.Empty).Trim().Length > MaxConversationTitleLength)
+            return BadRequest(new { message = $"群标题不能超过 {MaxConversationTitleLength} 个字符" });
+        if ((request.AvatarKey ?? string.Empty).Trim().Length > MaxAvatarKeyLength)
+            return BadRequest(new { message = "头像标识过长" });
 
         var memberIds = request.MemberUserIds
             .Append(userId)
             .Distinct()
             .ToList();
+
+        // 群成员上限（含自己）：建群时就拦住，避免绕过邀请处的 MemberLimit 校验。
+        if (conversationType == "group" && memberIds.Count > MaxMemberLimit)
+            return BadRequest(new { message = $"群成员数量不能超过 {MaxMemberLimit} 人" });
 
         if (conversationType == "direct" && memberIds.Count != 2)
             return BadRequest(new { message = "Direct conversations must include exactly 2 users" });
@@ -203,6 +243,7 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
     }
 
     [HttpPost("conversations/{conversationId:ulong}/members/invite")]
+    [EnableRateLimiting("write")]
     public async Task<ActionResult<ConversationDetailDto>> InviteConversationMembers(
         ulong conversationId,
         InviteConversationMembersRequest request)
@@ -224,6 +265,9 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
         if (memberUserIds.Count == 0)
             return BadRequest(new { message = "memberUserIds must contain at least one valid user" });
 
+        if (memberUserIds.Count > MaxMemberLimit)
+            return BadRequest(new { message = $"一次最多邀请 {MaxMemberLimit} 位成员" });
+
         var targetUsers = await _db.Users
             .Where(u => memberUserIds.Contains(u.Id) && !u.IsDeleted && u.Status == true)
             .ToListAsync();
@@ -236,6 +280,21 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
             return BadRequest(new { message = "Group members can only invite their own friends" });
 
         var membersByUserId = conversation.ChatConversationMembers.ToDictionary(m => m.UserId);
+
+        // 被移出（MembershipStatus=kicked）的成员重新入群：只有群主 / 管理员可以操作。
+        // 旧实现里任何普通成员都能把被踢者「邀请」回群并直接恢复为普通成员，踢人形同虚设（审计 M-04）。
+        var operatorRole = NormalizeValue(currentMember.MemberRole);
+        if (operatorRole is not ("owner" or "admin"))
+        {
+            var hasKickedTarget = memberUserIds.Any(id =>
+                membersByUserId.TryGetValue(id, out var member) &&
+                member.LeftAt != null &&
+                string.Equals(member.MembershipStatus, "kicked", StringComparison.OrdinalIgnoreCase));
+            if (hasKickedTarget)
+                return StatusCode(StatusCodes.Status403Forbidden,
+                    new { message = "只有群主或管理员可以邀请被移出的成员重新入群" });
+        }
+
         var rejoinCount = memberUserIds.Count(userIdItem =>
             !membersByUserId.TryGetValue(userIdItem, out var member) || member.LeftAt != null);
         var activeMemberCount = conversation.ChatConversationMembers.Count(m => m.LeftAt == null);
@@ -329,6 +388,7 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
     }
 
     [HttpPost("conversations/{conversationId:ulong}/join-requests")]
+    [EnableRateLimiting("write")]
     public async Task<ActionResult<GroupJoinRequestDto>> CreateGroupJoinRequest(
         ulong conversationId,
         [FromBody] CreateGroupJoinRequestRequest? request = null)
@@ -362,11 +422,15 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
         }
 
         var now = DateTime.UtcNow;
+        var requestMessage = NormalizeReason(request?.RequestMessage);
+        if (requestMessage is { Length: > MaxReasonLength })
+            return BadRequest(new { message = $"申请附言不能超过 {MaxReasonLength} 个字符" });
+
         var joinRequest = new ChatGroupJoinRequest
         {
             ConversationId = conversationId,
             RequesterUserId = userId,
-            RequestMessage = NormalizeReason(request?.RequestMessage),
+            RequestMessage = requestMessage,
             RequestStatus = "pending",
             ExpireAt = now.AddDays(7),
             CreatedAt = now,
@@ -630,6 +694,7 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
     }
 
     [HttpPost("conversations/{conversationId:ulong}/members/{memberUserId:ulong}/kick")]
+    [EnableRateLimiting("write")]
     public async Task<ActionResult<ConversationDetailDto>> KickConversationMember(
         ulong conversationId,
         ulong memberUserId,
@@ -652,11 +717,15 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
         if (!CanModerateMember(currentMember, targetMember))
             return StatusCode(StatusCodes.Status403Forbidden, new { message = "You do not have permission to remove this member" });
 
+        var kickReason = NormalizeReason(request?.Reason);
+        if (kickReason is { Length: > MaxReasonLength })
+            return BadRequest(new { message = $"移除原因不能超过 {MaxReasonLength} 个字符" });
+
         var now = DateTime.UtcNow;
         targetMember.LeftAt = now;
         targetMember.MembershipStatus = "kicked";
         targetMember.RemovedByUserId = userId;
-        targetMember.RemovedReason = NormalizeReason(request?.Reason);
+        targetMember.RemovedReason = kickReason;
         targetMember.UpdatedAt = now;
         conversation.UpdatedAt = now;
         conversation.LastMessageAt = now;
@@ -683,6 +752,15 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
 
         await _db.SaveChangesAsync();
         await BroadcastSystemMessage(systemMessage, now);
+
+        // 把被踢成员的**既有** SignalR 连接移出会话分组，并向其客户端推送 chat:kicked。
+        // 只改数据库不会让已建立的 WebSocket 离开 conversation-{id} 分组，
+        // 不处理的话被踢用户会继续收到群里的新消息（审计 H-01 / M6）。
+        await RemoveUserConnectionsFromConversationAsync(
+            memberUserId,
+            conversationId,
+            "chat:kicked",
+            new { conversationId, kickedByUserId = userId, reason = kickReason });
 
         var detail = await BuildConversationDetail(conversationId, userId);
         return detail == null ? NotFound(new { message = "Conversation not found" }) : Ok(detail);
@@ -718,13 +796,17 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
         if (muteMode == "temporary" && (!request.DurationMinutes.HasValue || request.DurationMinutes.Value <= 0))
             return BadRequest(new { message = "durationMinutes must be greater than 0 for temporary mute" });
 
+        var muteReason = NormalizeReason(request.Reason);
+        if (muteReason is { Length: > MaxReasonLength })
+            return BadRequest(new { message = $"禁言原因不能超过 {MaxReasonLength} 个字符" });
+
         var now = DateTime.UtcNow;
         var durationMinutes = muteMode == "temporary" ? Math.Min(request.DurationMinutes!.Value, 60 * 24 * 30) : 0;
         var muteUntil = muteMode == "temporary" ? now.AddMinutes(durationMinutes) : (DateTime?)null;
 
         targetMember.MuteMode = muteMode;
         targetMember.MuteUntil = muteUntil;
-        targetMember.MuteReason = NormalizeReason(request.Reason);
+        targetMember.MuteReason = muteReason;
         targetMember.MutedAt = now;
         targetMember.MutedByUserId = userId;
         targetMember.UpdatedAt = now;
@@ -816,6 +898,7 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
     }
 
     [HttpPost("conversations/{conversationId:ulong}/disband")]
+    [EnableRateLimiting("write")]
     public async Task<ActionResult<ConversationDetailDto>> DisbandConversation(
         ulong conversationId,
         [FromBody] DisbandConversationRequest? request = null)
@@ -832,12 +915,16 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
         if (!IsOwner(currentMember))
             return StatusCode(StatusCodes.Status403Forbidden, new { message = "Only the owner can disband the group" });
 
+        var disbandReason = NormalizeReason(request?.Reason);
+        if (disbandReason is { Length: > MaxReasonLength })
+            return BadRequest(new { message = $"解散原因不能超过 {MaxReasonLength} 个字符" });
+
         var now = DateTime.UtcNow;
         conversation.ConversationStatus = "disbanded";
         conversation.IsActive = false;
         conversation.DisbandedAt = now;
         conversation.DisbandedByUserId = userId;
-        conversation.DisbandReason = NormalizeReason(request?.Reason);
+        conversation.DisbandReason = disbandReason;
         conversation.UpdatedAt = now;
         conversation.LastMessageAt = now;
 
@@ -859,6 +946,22 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
 
         await _db.SaveChangesAsync();
         await BroadcastSystemMessage(systemMessage, now);
+
+        // 解散后所有在线成员都应停止收到该会话的实时事件：把每个成员的既有连接移出会话分组。
+        var disbandedMemberUserIds = await _db.ChatConversationMembers
+            .AsNoTracking()
+            .Where(m => m.ConversationId == conversationId && m.LeftAt == null)
+            .Select(m => m.UserId)
+            .Distinct()
+            .ToListAsync();
+        foreach (var memberUserId in disbandedMemberUserIds)
+        {
+            await RemoveUserConnectionsFromConversationAsync(
+                memberUserId,
+                conversationId,
+                "chat:disbanded",
+                new { conversationId, disbandedByUserId = userId });
+        }
 
         var detail = await BuildConversationDetail(conversationId, userId);
         return detail == null ? NotFound(new { message = "Conversation not found" }) : Ok(detail);
@@ -1004,6 +1107,7 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
     /// <param name="request">更新请求参数，包含标题、头像、置顶状态等。</param>
     /// <returns>更新后的会话详细信息。</returns>
     [HttpPost("conversations/{conversationId:ulong}")]
+    [EnableRateLimiting("write")]
     public async Task<ActionResult<ConversationDetailDto>> UpdateConversation(ulong conversationId, UpdateConversationRequest request)
     {
         var userId = GetUserId();
@@ -1045,6 +1149,12 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
             return StatusCode(StatusCodes.Status403Forbidden,
                 new { message = "只有群主或管理员可以修改群资料（标题、头像、启用状态）" });
         }
+
+        // 字段上限：超长标题 / 头像 key 直接对应 DB 列宽，提前 400 避免写库异常。
+        if ((request.Title ?? string.Empty).Trim().Length > MaxConversationTitleLength)
+            return BadRequest(new { message = $"群标题不能超过 {MaxConversationTitleLength} 个字符" });
+        if ((request.AvatarKey ?? string.Empty).Trim().Length > MaxAvatarKeyLength)
+            return BadRequest(new { message = "头像标识过长" });
 
         if (!string.IsNullOrWhiteSpace(request.Title))
             conversation.Title = request.Title;
@@ -1093,6 +1203,7 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
     /// <param name="request">发送消息请求，包含内容、类型及回复引用。</param>
     /// <returns>发送成功的消息概要信息。</returns>
     [HttpPost("conversations/{conversationId:ulong}/messages")]
+    [EnableRateLimiting("write")]
     public async Task<ActionResult<MessageSummaryDto>> SendMessage(ulong conversationId, SendMessageRequest request)
     {
         var userId = GetUserId();
@@ -1131,15 +1242,33 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
 
         var messageType = (request.MessageType ?? string.Empty).Trim().ToLowerInvariant();
         if (!AllowedMessageTypes.Contains(messageType))
-            return BadRequest(new { message = "messageType 娴犲懏鏁幐?text/image/video/audio/file/system" });
+            return BadRequest(new { message = "messageType 仅支持 text/image/video/audio/file" });
 
-        if (messageType == "text" && string.IsNullOrWhiteSpace(request.Content))
-            return BadRequest(new { message = "閺傚洦婀板☉鍫熶紖 content 娑撳秷鍏樻稉铏光敄" });
+        if (messageType == "text")
+        {
+            if (string.IsNullOrWhiteSpace(request.Content))
+                return BadRequest(new { message = "文本消息内容不能为空" });
+            if (request.Content.Length > MaxMessageContentLength)
+                return BadRequest(new { message = $"消息内容不能超过 {MaxMessageContentLength} 个字符" });
+        }
+        else if (request.Content is { Length: > MaxMessageContentLength })
+        {
+            return BadRequest(new { message = $"消息内容不能超过 {MaxMessageContentLength} 个字符" });
+        }
 
-        // 閺傚洣娆㈢猾缁樼Х閹垶娓剁憰涔獂tra鐎涙顔岄崠鍛儓閺傚洣娆㈡穱鈩冧紖
+        // 媒体类消息必须带 Extra（文件元数据）；Extra 会整体序列化进 content/extra 列，
+        // 这里限制序列化长度，避免超长元数据造成存储膨胀。
         if ((messageType == "image" || messageType == "video" || messageType == "audio" || messageType == "file")
             && request.Extra == null)
-            return BadRequest(new { message = $"{messageType} 濞戝牊浼?extra 娑撳秷鍏樻稉铏光敄閿涘矂娓堕崠鍛儓閺傚洣娆㈡穱鈩冧紖" });
+            return BadRequest(new { message = $"{messageType} 消息必须提供 extra 文件信息" });
+
+        string? extraJson = null;
+        if (request.Extra != null)
+        {
+            extraJson = JsonSerializer.Serialize(request.Extra);
+            if (extraJson.Length > MaxMessageExtraLength)
+                return BadRequest(new { message = $"消息附加信息不能超过 {MaxMessageExtraLength} 个字符" });
+        }
 
         if (request.ReplyToMessageId.HasValue)
         {
@@ -1170,7 +1299,7 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
             SenderUserId = userId,
             MessageType = messageType,
             Content = request.Content,
-            Extra = request.Extra == null ? null : JsonSerializer.Serialize(request.Extra),
+            Extra = extraJson,
             ReplyToMessageId = request.ReplyToMessageId,
             IsRecalled = false,
             CreatedAt = now,
@@ -2338,6 +2467,42 @@ public class ChatController(DailyCheckDbContext db, IHubContext<ChatHub> hubCont
         //    RelatedMessage = relatedMessage,
         //    CreatedAt = DateTime.UtcNow
         //});
+    }
+
+    /// <summary>
+    /// 把目标用户的**所有**实时连接移出指定会话分组，并可选推送一个事件。
+    ///
+    /// 用途：成员被踢 / 群解散。SignalR 的分组按 ConnectionId 记录，只改数据库不会让
+    /// 已建立的 WebSocket 离开分组；不处理的话被移除的成员仍会继续收到该会话的新消息。
+    /// </summary>
+    /// <param name="targetUserId">目标用户 ID。</param>
+    /// <param name="conversationId">会话 ID。</param>
+    /// <param name="eventName">推送给该连接的事件名（如 chat:kicked / chat:disbanded）。</param>
+    /// <param name="payload">事件负载。</param>
+    async Task RemoveUserConnectionsFromConversationAsync(
+        ulong targetUserId,
+        ulong conversationId,
+        string eventName,
+        object payload)
+    {
+        var connectionIds = _chatConnections.GetConnections(targetUserId);
+        if (connectionIds.Count == 0)
+            return;
+
+        var groupName = ChatHub.GroupName(conversationId);
+        foreach (var connectionId in connectionIds)
+        {
+            try
+            {
+                await _hubContext.Groups.RemoveFromGroupAsync(connectionId, groupName);
+                await _hubContext.Clients.Client(connectionId).SendAsync(eventName, payload);
+            }
+            catch (Exception ex)
+            {
+                // 连接可能刚好同时断开：清理失败不影响踢人 / 解散的主流程。
+                Console.WriteLine($"[Chat] 移除连接分组失败 connectionId={connectionId}: {ex.Message}");
+            }
+        }
     }
 
     async Task BroadcastSystemMessage(ChatMessage message, DateTime now)

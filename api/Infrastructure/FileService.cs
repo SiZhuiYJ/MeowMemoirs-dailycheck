@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Formats;
 using SixLabors.ImageSharp.Formats.Webp;
 using SixLabors.ImageSharp.PixelFormats;
 using SixLabors.ImageSharp.Processing;
@@ -42,6 +43,11 @@ public class LocalFileService : IFileService
     private readonly DailyCheckDbContext _db;
 
     private const long MaxImageBytes = 10 * 1024 * 1024;          // 10 MB
+    // 图片解码前的像素上限：一张几十 KB 的构造图可以声明上亿像素，解码会按
+    // width×height×4 分配内存，单请求即可把进程 OOM（审计 G6 / H-02）。
+    private const long MaxImagePixels = 40_000_000;               // 40 MP
+    private const int MaxImageDimension = 16384;                  // 单边上限
+    private const string ImageTooLargeMessage = "图片尺寸过大";
     // 背景图保留原像素后文件可能明显大于头像；背景图单独放宽到 20MB（与控制器的 RequestSizeLimit 对齐），
     // 其它上传接口仍使用 MaxImageBytes = 10MB。
     private const long MaxProfileBackgroundBytes = 20 * 1024 * 1024; // 20 MB
@@ -170,6 +176,10 @@ public class LocalFileService : IFileService
             return fileKey;
 
         var originalExt = Path.GetExtension(file.FileName).ToLowerInvariant();
+
+        // 解码 / 直通前先做通用像素上限（40MP / 单边 16384px）；背景图另有 8192 最长边限制。
+        if (!HeicImageLoader.IsHeicExtension(originalExt))
+            await ValidateImageSourceDimensionsAsync(file, cancellationToken);
 
         Image? decodedImage = null;
         try
@@ -617,8 +627,51 @@ public class LocalFileService : IFileService
     /// <summary>最长边安全上限校验（背景图保留原像素，仅防超大图）。</summary>
     private static void EnsureProfileBackgroundDimensionWithinLimit(int width, int height)
     {
+        EnsureImageDimensionsWithinLimit(width, height);
+
         if (width > ProfileBackgroundMaxDimension || height > ProfileBackgroundMaxDimension)
             throw new InvalidOperationException(ProfileBackgroundTooLargeMessage);
+    }
+
+    /// <summary>
+    /// 图片像素 / 单边上限校验：宽高乘积 ≤40MP 且单边 ≤16384px。
+    /// 超过时抛 <see cref="InvalidOperationException"/>（文案「图片尺寸过大」），由控制器映射为 400。
+    /// </summary>
+    private static void EnsureImageDimensionsWithinLimit(int width, int height)
+    {
+        if (width <= 0 || height <= 0 ||
+            width > MaxImageDimension || height > MaxImageDimension ||
+            (long)width * height > MaxImagePixels)
+        {
+            throw new InvalidOperationException(ImageTooLargeMessage);
+        }
+    }
+
+    /// <summary>
+    /// 解码 / 直通复制前的图片尺寸校验：用 ImageSharp 的 <c>IdentifyAsync</c> 只读文件头取宽高，
+    /// 不完整解码即可拒绝超大像素图片（GIF 等只解首帧、跳过元数据）。
+    /// </summary>
+    private static async Task ValidateImageSourceDimensionsAsync(IFormFile file, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var sourceStream = file.OpenReadStream();
+            var info = await Image.IdentifyAsync(
+                new DecoderOptions { MaxFrames = 1, SkipMetadata = true },
+                sourceStream,
+                cancellationToken);
+            EnsureImageDimensionsWithinLimit(info.Width, info.Height);
+        }
+        catch (InvalidOperationException)
+        {
+            // 尺寸超限的业务异常原样抛出，保持「图片尺寸过大」文案。
+            throw;
+        }
+        catch (Exception)
+        {
+            // 识别失败的图片交给后续解码路径统一报「图片处理失败」，保持既有错误文案。
+            throw new InvalidOperationException("图片处理失败");
+        }
     }
 
     /// <summary>尽力删除文件（清理失败不影响主错误抛出）。</summary>
@@ -711,9 +764,16 @@ public class LocalFileService : IFileService
         bool onlyDownscale = false,
         int? webpQuality = null)
     {
+        var originalExt = Path.GetExtension(file.FileName).ToLowerInvariant();
+
+        // 解码 / 直通复制之前先做尺寸上限校验：
+        //  · 非 HEIC：Image.IdentifyAsync 只读文件头，不完整解码；
+        //  · HEIC：ImageSharp 不能识别，交给 HeicImageLoader 内部的像素 / item 上限。
+        if (!HeicImageLoader.IsHeicExtension(originalExt))
+            await ValidateImageSourceDimensionsAsync(file, cancellationToken);
+
         try
         {
-            var originalExt = Path.GetExtension(file.FileName).ToLowerInvariant();
             await using var sourceStream = file.OpenReadStream();
 
             if (originalExt == ".webp" && maxWidth == null && maxHeight == null)
@@ -764,6 +824,7 @@ public class LocalFileService : IFileService
 
     /// <summary>
     /// 按真实扩展名选择解码器。HEIC/HEIF 走纯托管解码，其余交给 ImageSharp。
+    /// 解码统一使用 <see cref="DecoderOptions"/>：只解首帧 + 跳过元数据，降低内存 / CPU 峰值。
     /// </summary>
     private static async Task<Image> LoadImageForConversionAsync(
         Stream stream,
@@ -773,7 +834,10 @@ public class LocalFileService : IFileService
         if (HeicImageLoader.IsHeicExtension(extension))
             return await HeicImageLoader.LoadAsync(stream, cancellationToken);
 
-        return await Image.LoadAsync(stream, cancellationToken);
+        return await Image.LoadAsync(
+            new DecoderOptions { MaxFrames = 1, SkipMetadata = true },
+            stream,
+            cancellationToken);
     }
 
     private static (string FilePath, string Extension) GetFilePathWithFallback(

@@ -42,6 +42,47 @@ public class PlansController(DailyCheckDbContext db) : ControllerBase
 {
     readonly DailyCheckDbContext _db = db;
 
+    /// <summary>计划标题上限（DB 为 varchar(255)，按产品口径收紧到 100）。</summary>
+    const int MaxTitleLength = 100;
+
+    /// <summary>计划描述上限（DB 为 text，避免单请求写入超大文本）。</summary>
+    const int MaxDescriptionLength = 2000;
+
+    /// <summary>单个计划的时间段数量上限。</summary>
+    const int MaxTimeSlots = 12;
+
+    /// <summary>时间段名称上限（DB 为 varchar(64)）。</summary>
+    const int MaxSlotNameLength = 64;
+
+    /// <summary>
+    /// 校验计划入参的长度 / 数量上限，超限返回 400，避免触发 DB 写入异常变成 500。
+    /// </summary>
+    /// <param name="title">计划标题（已 Trim）。</param>
+    /// <param name="description">计划描述。</param>
+    /// <param name="timeSlots">时间段列表。</param>
+    /// <returns>校验失败时返回错误文案；通过返回 null。</returns>
+    static string? ValidatePlanInput(string? title, string? description, List<TimeSlotDto>? timeSlots)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+            return "计划标题不能为空";
+        if (title.Length > MaxTitleLength)
+            return $"计划标题不能超过 {MaxTitleLength} 个字符";
+        if ((description ?? string.Empty).Length > MaxDescriptionLength)
+            return $"计划描述不能超过 {MaxDescriptionLength} 个字符";
+        if (timeSlots is { Count: > MaxTimeSlots })
+            return $"时间段数量不能超过 {MaxTimeSlots} 个";
+        if (timeSlots != null)
+        {
+            foreach (var slot in timeSlots)
+            {
+                if ((slot.SlotName ?? string.Empty).Trim().Length > MaxSlotNameLength)
+                    return $"时间段名称不能超过 {MaxSlotNameLength} 个字符";
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>
     /// 获取当前登录用户的打卡计划列表接口。
     /// 返回用户所有未删除的打卡计划，按开始日期升序排列。
@@ -203,6 +244,11 @@ public class PlansController(DailyCheckDbContext db) : ControllerBase
         var userId = GetUserId();
         var startDate = request.StartDate ?? DateOnly.FromDateTime(DateTime.UtcNow.Date);
 
+        var title = (request.Title ?? string.Empty).Trim();
+        var planInputError = ValidatePlanInput(title, request.Description, request.TimeSlots);
+        if (planInputError != null)
+            return BadRequest(new { message = planInputError });
+
         // 验证时间段
         if (request.TimeSlots != null && request.TimeSlots.Count > 0)
         {
@@ -227,7 +273,7 @@ public class PlansController(DailyCheckDbContext db) : ControllerBase
         var plan = new CheckinPlan
         {
             UserId = (ulong)userId,
-            Title = request.Title,
+            Title = title,
             Description = request.Description,
             StartDate = startDate,
             EndDate = request.EndDate,
@@ -324,6 +370,24 @@ public class PlansController(DailyCheckDbContext db) : ControllerBase
     public async Task<ActionResult> UpdatePlan(ulong planId, [FromBody] UpdatePlanRequest request)
     {
         var userId = GetUserId();
+
+        // 输入上限：标题 / 描述 / 时间段数量与名称，超限提前 400。
+        var updateTitle = (request.Title ?? string.Empty).Trim();
+        if (updateTitle.Length > MaxTitleLength)
+            return BadRequest(new { message = $"计划标题不能超过 {MaxTitleLength} 个字符" });
+        if ((request.Description ?? string.Empty).Length > MaxDescriptionLength)
+            return BadRequest(new { message = $"计划描述不能超过 {MaxDescriptionLength} 个字符" });
+        if (request.TimeSlots is { Count: > MaxTimeSlots })
+            return BadRequest(new { message = $"时间段数量不能超过 {MaxTimeSlots} 个" });
+        if (request.TimeSlots != null)
+        {
+            foreach (var slot in request.TimeSlots)
+            {
+                if ((slot.SlotName ?? string.Empty).Trim().Length > MaxSlotNameLength)
+                    return BadRequest(new { message = $"时间段名称不能超过 {MaxSlotNameLength} 个字符" });
+            }
+        }
+
         var plan = await _db.CheckinPlans
             .Include(x => x.CheckinPlanTimeSlots)
             .FirstOrDefaultAsync(x => x.Id == planId && x.UserId == userId && !x.IsDeleted);
@@ -374,7 +438,7 @@ public class PlansController(DailyCheckDbContext db) : ControllerBase
             }
         }
 
-        plan.Title = request.Title ?? plan.Title;
+        plan.Title = updateTitle.Length > 0 ? updateTitle : plan.Title;
         plan.Description = request.Description ?? plan.Description;
         plan.StartDate = request.StartDate ?? plan.StartDate;
         plan.EndDate = request.EndDate ?? plan.EndDate;

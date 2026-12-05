@@ -38,6 +38,39 @@ namespace api.Controllers;
 [Authorize]
 public class CheckinsController(DailyCheckDbContext db) : ControllerBase
 {
+    /// <summary>打卡备注最大长度（DB note 为 text，按产品口径收紧到 1000）。</summary>
+    const int MaxNoteLength = 1000;
+
+    /// <summary>单张打卡图片 URL 最大长度。</summary>
+    const int MaxImageUrlLength = 300;
+
+    /// <summary>
+    /// 校验打卡的图片 / 备注入参：
+    /// 图片 1-3 张、每张 URL ≤300 字符（防自由字符串塞入超长内容/外链），备注 ≤1000 字符。
+    /// </summary>
+    /// <param name="imageUrls">打卡图片 URL 列表。</param>
+    /// <param name="note">打卡备注。</param>
+    /// <param name="imageRequiredMessage">图片数量不符合要求时的提示文案。</param>
+    /// <returns>校验失败返回错误文案；通过返回 null。</returns>
+    static string? ValidateCheckinInput(List<string>? imageUrls, string? note, string imageRequiredMessage)
+    {
+        if (imageUrls == null || imageUrls.Count < 1 || imageUrls.Count > 3)
+            return imageRequiredMessage;
+
+        foreach (var url in imageUrls)
+        {
+            var value = (url ?? string.Empty).Trim();
+            if (value.Length == 0)
+                return "打卡图片地址不能为空";
+            if (value.Length > MaxImageUrlLength)
+                return $"单张打卡图片地址不能超过 {MaxImageUrlLength} 个字符";
+        }
+
+        if ((note ?? string.Empty).Length > MaxNoteLength)
+            return $"打卡备注不能超过 {MaxNoteLength} 个字符";
+
+        return null;
+    }
 
     /// <summary>
     /// 用户当日打卡接口，用于记录用户当天的打卡行为。
@@ -116,8 +149,9 @@ public class CheckinsController(DailyCheckDbContext db) : ControllerBase
         if (existing != null)
             return Conflict("今天已在此时间段打卡" + (request.TimeSlotId.HasValue ? "" : ""));
 
-        if (request.ImageUrls == null || request.ImageUrls.Count < 1 || request.ImageUrls.Count > 3)
-            return BadRequest("日常打卡必须包含1-3张图片");
+        var inputError = ValidateCheckinInput(request.ImageUrls, request.Note, "日常打卡必须包含1-3张图片");
+        if (inputError != null)
+            return BadRequest(inputError);
 
         var checkin = new Checkin
         {
@@ -234,8 +268,9 @@ public class CheckinsController(DailyCheckDbContext db) : ControllerBase
         if (existing != null)
             return Conflict("该日期已在此时间段打卡" + (request.TimeSlotId.HasValue ? "" : ""));
 
-        if (request.ImageUrls == null || request.ImageUrls.Count < 1 || request.ImageUrls.Count > 3)
-            return BadRequest("补打卡必须包含1-3张图片");
+        var inputError = ValidateCheckinInput(request.ImageUrls, request.Note, "补打卡必须包含1-3张图片");
+        if (inputError != null)
+            return BadRequest(inputError);
 
         var checkin = new Checkin
         {

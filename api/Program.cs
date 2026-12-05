@@ -2,6 +2,7 @@ using api.Data;
 using api.Hubs;
 using api.Infrastructure;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -11,6 +12,7 @@ using StackExchange.Redis;
 using System;
 using System.IO.Compression;
 using System.Text;
+using System.Threading.RateLimiting;
 
 
 // 数据库
@@ -47,6 +49,51 @@ builder.Services.AddCors(options =>
                   .AllowCredentials();
         }
     });
+});
+#endregion
+
+#region 速率限制
+// 按「真实客户端 IP」分区（ClientIpResolver：直连方是回环 / 私网时才信任 CF-Connecting-IP / XFF）。
+//  · GlobalLimiter：所有请求兜底 300 次/分钟/IP；
+//  · telemetry：匿名埋点写入 30 次/分钟/IP（防写盘刷量）；
+//  · write：聊天发送 / 上传 / 好友申请等写接口 60 次/分钟/IP。
+// QueueLimit = 0：超限直接 429，不排队（避免慢请求堆积）。
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+    options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            ClientIpResolver.ResolvePartitionKey(httpContext),
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 300,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+
+    options.AddPolicy("telemetry", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            ClientIpResolver.ResolvePartitionKey(httpContext),
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 30,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+
+    options.AddPolicy("write", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            ClientIpResolver.ResolvePartitionKey(httpContext),
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 60,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
 });
 #endregion
 
@@ -148,6 +195,13 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
 });
 #endregion
 
+#region 令牌撤销检查 / 实时连接注册表
+// 单例：JwtBearer 的 OnTokenValidated、Redis 撤销中间件、ChatHub 三处共用同一份撤销判定逻辑。
+builder.Services.AddSingleton<ITokenRevocationChecker, TokenRevocationChecker>();
+// 单例：userId → ConnectionId 映射，踢人 / 解散时用来把既有连接移出会话分组。
+builder.Services.AddSingleton<ChatConnectionRegistry>();
+#endregion
+
 #region 缓存
 builder.Services.AddMemoryCache();
 #endregion
@@ -194,12 +248,85 @@ builder.Services.AddAuthentication(options =>
         OnMessageReceived = context =>
         {
             var accessToken = context.Request.Query["access_token"];
-            var path = context.HttpContext.Request.Path;
+            var isHubPath = context.Request.Path.StartsWithSegments("/hubs/chat");
 
-            if (!string.IsNullOrEmpty(accessToken) && path.StartsWithSegments("/hubs/chat"))
+            if (!string.IsNullOrEmpty(accessToken) && isHubPath)
+            {
+                // Hub 的浏览器 WebSocket 无法自定义 Authorization 头，沿用 query 令牌方案。
                 context.Token = accessToken;
+                context.HttpContext.Items[TokenRevocationChecker.RawTokenItemKey] = accessToken.ToString();
+            }
+            else
+            {
+                // 记录本次认证实际使用的原始令牌，供 OnTokenValidated 复核 typ / 撤销状态。
+                // 这里不依赖 context.Token：事件触发时机在不同 ASP.NET Core 版本里略有差异，
+                // 直接读 Authorization 头最稳。
+                var authHeader = context.Request.Headers.Authorization.ToString();
+                if (authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+                {
+                    var headerToken = authHeader["Bearer ".Length..].Trim();
+                    if (headerToken.Length > 0)
+                        context.HttpContext.Items[TokenRevocationChecker.RawTokenItemKey] = headerToken;
+                }
+            }
 
             return Task.CompletedTask;
+        },
+        OnTokenValidated = async context =>
+        {
+            // 关键安全点：JwtBearer 只校验签名 / iss / aud / exp，不校验 typ、也不查撤销。
+            // 这里对「Authorization 头」和「Hub query 令牌」统一补上：
+            //   1) typ 必须是 access（refresh 不能访问业务接口 / 建 Hub 连接）；
+            //   2) 命中账号级 / 设备级撤销标记即拒绝；
+            //   3) Redis 不可用时 fail-closed（非 Production 环境降级放行，方便本地调试）。
+            var services = context.HttpContext.RequestServices;
+            var checker = services.GetRequiredService<ITokenRevocationChecker>();
+            var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger("api.JwtBearer");
+            var environment = services.GetRequiredService<IHostEnvironment>();
+
+            var rawToken = context.HttpContext.Items[TokenRevocationChecker.RawTokenItemKey] as string;
+            TokenCheckResult result;
+            if (!string.IsNullOrEmpty(rawToken))
+            {
+                var jwtToken = checker.TryReadToken(rawToken);
+                result = jwtToken == null
+                    ? TokenCheckResult.NotAccessToken
+                    : await checker.CheckParsedTokenAsync(jwtToken, context.HttpContext.RequestAborted);
+            }
+            else
+            {
+                result = await checker.CheckClaimsAsync(context.Principal, context.HttpContext.RequestAborted);
+            }
+
+            switch (result)
+            {
+                case TokenCheckResult.Valid:
+                    return;
+
+                case TokenCheckResult.NotAccessToken:
+                    logger.LogWarning("拒绝非 access 令牌：{Method} {Path}",
+                        context.Request.Method, context.Request.Path);
+                    context.Fail("token type not allowed");
+                    return;
+
+                case TokenCheckResult.Revoked:
+                    logger.LogInformation("令牌已被撤销，拒绝请求：{Method} {Path}",
+                        context.Request.Method, context.Request.Path);
+                    context.Fail("token revoked");
+                    return;
+
+                case TokenCheckResult.Unavailable:
+                    logger.LogError("Redis 令牌撤销状态不可用，无法完成令牌校验：{Method} {Path}",
+                        context.Request.Method, context.Request.Path);
+                    if (!environment.IsProduction())
+                    {
+                        logger.LogWarning("非 Production 环境：Redis 不可用时降级放行令牌（仅限本地开发）");
+                        return;
+                    }
+
+                    context.Fail("auth state unavailable");
+                    return;
+            }
         }
     };
 });
@@ -215,12 +342,22 @@ builder.Services.AddSignalR(options =>
 
 var app = builder.Build();
 
+#region 安全响应头 / 原点 HTTPS 强制
+// 放在管道最前面：所有响应（含 401 / 404 / 静态文件 / 文件流）都带安全头；
+// Production 的明文 HTTP 请求在进入任何业务逻辑前直接 308 到 HTTPS。
+app.UseMiddleware<SecurityHeadersMiddleware>();
+app.UseMiddleware<HttpsEnforcementMiddleware>();
+#endregion
+
 // 压缩中间件要在所有可能写响应体的中间件之前。
 app.UseResponseCompression();
 
 #region 配置CORS
 app.UseCors("MyCors");
 #endregion
+
+// 限流放在 UseAuthentication 之前：认证失败 / 匿名请求同样受配额约束。
+app.UseRateLimiter();
 
 app.UseMiddleware<GlobalExceptionMiddleware>();
 
@@ -252,8 +389,9 @@ Directory.CreateDirectory(webRootPath);
 app.UseStaticFiles();
 #endregion
 
-app.UseHttpsRedirection();
-
+// 注意：不要用内置 UseHttpsRedirection —— 源站只监听 http://，内置重定向拿不到外部端口、
+// 也不识别 CF-Visitor / X-Forwarded-Proto，实际不会生效；HTTPS 强制已由
+// HttpsEnforcementMiddleware 按「外部协议」实现。
 app.UseAuthentication();
 app.UseAuthorization();
 

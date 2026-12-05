@@ -11,6 +11,7 @@ using api.Infrastructure;
 using api.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace api.Controllers;
@@ -138,6 +139,7 @@ public class ScheduleController(DailyCheckDbContext db) : ControllerBase
     /// <param name="startTime">开课日期 yyyy-MM-dd（可选）</param>
     /// <param name="weekCount">学期周数（可选）</param>
     [HttpPost("Import/Preview")]
+    [EnableRateLimiting("write")]
     [RequestSizeLimit(10 * 1024 * 1024)]
     public async Task<ActionResult<ScheduleImportPreviewDto>> PreviewImport(
         IFormFile? file,
@@ -159,6 +161,7 @@ public class ScheduleController(DailyCheckDbContext db) : ControllerBase
     /// <param name="startTime">开课日期 yyyy-MM-dd（可选）</param>
     /// <param name="weekCount">学期周数（可选）</param>
     [HttpPost("Import/Ocr/Preview")]
+    [EnableRateLimiting("write")]
     [RequestSizeLimit(MaxOcrFileBytes)]
     public async Task<ActionResult<ScheduleImportPreviewDto>> PreviewOcrImport(
         IFormFile? file,
@@ -187,7 +190,7 @@ public class ScheduleController(DailyCheckDbContext db) : ControllerBase
             ParsedTimetable parsed;
             try
             {
-                parsed = await TimetableOcr.ParseAsync(temp, extension);
+                parsed = await TimetableOcr.ParseAsync(temp, extension, HttpContext.RequestAborted);
             }
             catch (Exception ex)
             {
@@ -214,6 +217,7 @@ public class ScheduleController(DailyCheckDbContext db) : ControllerBase
     /// Excel 流程也可以用它，避免重复上传解析。
     /// </summary>
     [HttpPost("Import/Confirm")]
+    [EnableRateLimiting("write")]
     public async Task<ActionResult<ScheduleDetailDto>> ConfirmImport([FromBody] ScheduleImportConfirmDto dto)
     {
         var userId = GetUserId();
@@ -365,6 +369,7 @@ public class ScheduleController(DailyCheckDbContext db) : ControllerBase
     /// <param name="startTime">开课日期 yyyy-MM-dd，不传则取文件里的学期或本周一</param>
     /// <param name="weekCount">学期周数，不传则按文件里的最大周次（至少 20）</param>
     [HttpPost("Import")]
+    [EnableRateLimiting("write")]
     [RequestSizeLimit(10 * 1024 * 1024)]
     public async Task<ActionResult<ScheduleDetailDto>> ImportSchedule(
         IFormFile? file,

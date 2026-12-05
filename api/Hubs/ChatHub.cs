@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using api.Data;
+using api.Infrastructure;
 using api.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
@@ -11,9 +12,16 @@ namespace api.Hubs;
 /// 聊天 Hub，处理实时通信功能。
 /// </summary>
 [Authorize]
-public class ChatHub(DailyCheckDbContext db) : Hub
+public class ChatHub(
+    DailyCheckDbContext db,
+    ChatConnectionRegistry connectionRegistry,
+    ITokenRevocationChecker revocationChecker,
+    ILogger<ChatHub> logger) : Hub
 {
     readonly DailyCheckDbContext _db = db;
+    readonly ChatConnectionRegistry _connectionRegistry = connectionRegistry;
+    readonly ITokenRevocationChecker _revocationChecker = revocationChecker;
+    readonly ILogger<ChatHub> _logger = logger;
 
     /// <summary>
     /// 连接建立时自动加入的会话上限，避免会话极多的账号产生过大的分组扇出。
@@ -22,7 +30,25 @@ public class ChatHub(DailyCheckDbContext db) : Hub
 
     public override async Task OnConnectedAsync()
     {
+        // JwtBearer 已经验过签名 / iss / aud / exp，但它的 query 令牌路径同样不校验 typ、
+        // 也不会触发 Redis 撤销中间件的 Authorization 头分支。这里做最后一道兜底：
+        // typ 必须是 access，且未被账号级 / 设备级撤销，否则直接断开。
+        var checkResult = await CheckTokenAsync();
+        if (checkResult != TokenCheckResult.Valid)
+        {
+            var userIdForLog = Context.User?.FindFirstValue(ClaimTypes.NameIdentifier) ?? "?";
+            _logger.LogWarning(
+                "ChatHub 连接被拒绝：userId={UserId} connectionId={ConnectionId} result={Result}",
+                userIdForLog, Context.ConnectionId, checkResult);
+            Context.Abort();
+            throw new HubException("连接已失效，请重新登录");
+        }
+
         var userId = GetUserId();
+
+        // 连接注册表：踢人 / 解散时据此把该用户的既有连接移出会话分组。
+        _connectionRegistry.Register(userId, Context.ConnectionId);
+
         await Groups.AddToGroupAsync(Context.ConnectionId, UserGroupName(userId));
 
         // 连接建立时直接把用户加入其所有会话分组。
@@ -46,6 +72,55 @@ public class ChatHub(DailyCheckDbContext db) : Hub
         }
 
         await base.OnConnectedAsync();
+    }
+
+    /// <summary>
+    /// 连接断开时清理注册表，避免 userId → ConnectionId 字典无限增长。
+    /// </summary>
+    /// <param name="exception">断开原因（正常断开时为 null）。</param>
+    public override async Task OnDisconnectedAsync(Exception? exception)
+    {
+        try
+        {
+            _connectionRegistry.Unregister(GetUserId(), Context.ConnectionId);
+        }
+        catch (Exception ex)
+        {
+            // 断开阶段不因清理失败影响 SignalR 管道，但要留痕。
+            _logger.LogWarning(ex, "ChatHub 断开时清理连接注册表失败：connectionId={ConnectionId}", Context.ConnectionId);
+        }
+
+        await base.OnDisconnectedAsync(exception);
+    }
+
+    /// <summary>
+    /// 复核当前连接的令牌：优先用 query 里的原始令牌解析 payload，取不到时退回 claims。
+    /// </summary>
+    /// <returns>令牌校验结果。</returns>
+    async Task<TokenCheckResult> CheckTokenAsync()
+    {
+        try
+        {
+            var httpContext = Context.GetHttpContext();
+            var rawToken = httpContext?.Request.Query["access_token"].ToString();
+
+            if (!string.IsNullOrWhiteSpace(rawToken))
+            {
+                var jwtToken = _revocationChecker.TryReadToken(rawToken);
+                if (jwtToken == null)
+                    return TokenCheckResult.NotAccessToken;
+
+                return await _revocationChecker.CheckParsedTokenAsync(jwtToken, Context.ConnectionAborted);
+            }
+
+            return await _revocationChecker.CheckClaimsAsync(Context.User, Context.ConnectionAborted);
+        }
+        catch (Exception ex)
+        {
+            // 无法判定撤销状态时 fail-closed：断开连接比放行更安全。
+            _logger.LogError(ex, "ChatHub 连接令牌校验异常，按 fail-closed 拒绝：connectionId={ConnectionId}", Context.ConnectionId);
+            return TokenCheckResult.Unavailable;
+        }
     }
 
     /// <summary>

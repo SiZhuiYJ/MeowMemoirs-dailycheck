@@ -7,6 +7,7 @@ using api.Data;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using System.Threading.Tasks;
 
@@ -81,6 +82,7 @@ public class FilesController(IFileService fileService, DailyCheckDbContext db) :
     /// <response code="400">文件为空或格式不支持</response>
     /// <response code="404">用户不存在</response>
     [HttpPost("avatar")]
+    [EnableRateLimiting("write")]
     [RequestSizeLimit(10 * 1024 * 1024)]
     public async Task<ActionResult> UploadUserAvatar(IFormFile file, IFormFile? thumbnail)
     {
@@ -181,6 +183,7 @@ public class FilesController(IFileService fileService, DailyCheckDbContext db) :
     /// <response code="404">用户不存在</response>
     // 背景图保留原像素后原始 JPEG/WebP 可能超过 10MB，这里单独放宽到 20MB（其余上传接口仍 10MB）。
     [HttpPost("profile-background")]
+    [EnableRateLimiting("write")]
     [RequestSizeLimit(20 * 1024 * 1024)]
     public async Task<ActionResult> UploadProfileBackground(IFormFile file, IFormFile? thumbnail)
     {
@@ -323,6 +326,7 @@ public class FilesController(IFileService fileService, DailyCheckDbContext db) :
     /// <response code="200">图片上传成功</response>
     /// <response code="400">文件为空或格式不支持</response>
     [HttpPost("images")]
+    [EnableRateLimiting("write")]
     [RequestSizeLimit(10 * 1024 * 1024)]
     public async Task<ActionResult> UploadImage(IFormFile file)
     {
@@ -439,6 +443,7 @@ public class FilesController(IFileService fileService, DailyCheckDbContext db) :
     /// <param name="thumbnail">可选的缩略图文件。</param>
     /// <returns>上传成功后的文件Key。</returns>
     [HttpPost("chat/{conversationId:ulong}/avatar")]
+    [EnableRateLimiting("write")]
     [RequestSizeLimit(10 * 1024 * 1024)]
     public async Task<ActionResult> UploadConversationAvatar(ulong conversationId, IFormFile file, IFormFile? thumbnail)
     {
@@ -506,6 +511,7 @@ public class FilesController(IFileService fileService, DailyCheckDbContext db) :
     /// <param name="file">待上传的文件。</param>
     /// <returns>文件信息（Key、名称、大小等）。</returns>
     [HttpPost("chat/{conversationId:ulong}/upload")]
+    [EnableRateLimiting("write")]
     [RequestSizeLimit(100 * 1024 * 1024)] // 100MB
     public async Task<ActionResult> UploadChatFile(ulong conversationId, IFormFile file)
     {
@@ -576,13 +582,43 @@ public class FilesController(IFileService fileService, DailyCheckDbContext db) :
             return NotFound("文件不存在或无访问权限");
 
         // 设置响应头，支持文件下载和预览
-        // Response.Headers.Append("Content-Disposition", $"inline; filename=\"{Uri.EscapeDataString(result.Value.FileName)}\"");
         Response.Headers.Append("X-Content-Type-Options", "nosniff");
+
+        // 主动内容类型（HTML / SVG / JS / XML / CSS）强制以附件下载，并加 CSP sandbox：
+        // 聊天文件与 SPA 同源，一旦某个客户端直接导航到该 URL，内联 HTML/SVG 会在 API 源上执行
+        // 并读取同源 localStorage 中的令牌（审计 L-06）。前端走 XHR + blob，不受 attachment 影响。
+        if (IsActiveContentType(result.Value.ContentType))
+        {
+            Response.Headers.ContentDisposition = "attachment";
+            Response.Headers["Content-Security-Policy"] = "sandbox";
+        }
+
         // 聊天文件最大 100MB（视频/音频为主）：
         //  · enableRangeProcessing 让播放器能 206 拖进度、断点续传，而不是整份重下；
         //  · 同一 key 内容不变，允许浏览器私有缓存一小时。
         Response.Headers.CacheControl = "private, max-age=3600";
         return File(result.Value.Stream, result.Value.ContentType, enableRangeProcessing: true);
+    }
+
+    /// <summary>
+    /// 是否为浏览器可能按「主动内容」解析的 MIME 类型（脚本 / 可执行标记 / 样式）。
+    /// </summary>
+    /// <param name="contentType">服务端映射出的 Content-Type。</param>
+    /// <returns>属于主动内容时返回 true。</returns>
+    static bool IsActiveContentType(string? contentType)
+    {
+        if (string.IsNullOrWhiteSpace(contentType))
+            return false;
+
+        var value = contentType.Split(';')[0].Trim().ToLowerInvariant();
+        return value is "text/html"
+            or "application/xhtml+xml"
+            or "image/svg+xml"
+            or "application/javascript"
+            or "text/javascript"
+            or "application/xml"
+            or "text/xml"
+            or "text/css";
     }
 
     /// <summary>

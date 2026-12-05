@@ -40,6 +40,18 @@ public sealed record ParsedTimetable(
 public static class TimetableExcelParser
 {
     const int MaxSections = 30;
+
+    /// <summary>单次导入允许的网格行列上限：正常课表远小于此，超限直接拒绝（防稀疏行列 OOM）。</summary>
+    const int MaxGridRows = 500;
+    const int MaxGridColumns = 100;
+
+    /// <summary>周次业务上下限（1..60）。</summary>
+    const int MinWeek = 1;
+    const int MaxWeek = 60;
+
+    /// <summary>单个单元格「周次」文本长度上限，避免对超长字符串反复跑正则。</summary>
+    const int MaxWeeksTextLength = 200;
+
     static readonly Regex SlashEntryRe = new(
         @"^(.+?)\s*/\s*([A-Za-z]{1,4}\d{4,})\s*/\s*(?:\((\d+)\s*-\s*(\d+)\s*节\))?\s*([^/]*)\s*/\s*([^/]*)\s*/\s*([^/]*)",
         RegexOptions.Compiled);
@@ -196,6 +208,11 @@ public static class TimetableExcelParser
     static ParsedTimetable ParseSheet(ISheet sheet)
     {
         // ---- 0. 网格边界 = 使用区 ∪ 合并区 ----
+        // 先看文件声明的行号：伪造 dimension / 稀疏行可以让 LastRowNum 达到 100 万级，
+        // 下面的逐行扫描与网格分配都会被几 KB 的 xlsx 拖死，因此在扫描前直接拒绝。
+        if (sheet.LastRowNum + 1 > MaxGridRows)
+            throw new InvalidOperationException("表格行/列数超出上限（500×100）");
+
         var merges = new List<CellRangeAddress>();
         for (var i = 0; i < sheet.NumMergedRegions; i++) merges.Add(sheet.GetMergedRegion(i));
 
@@ -212,6 +229,10 @@ public static class TimetableExcelParser
             maxCol = Math.Max(maxCol, m.LastColumn);
         }
         if (maxRow < 1 || maxCol < 1) throw new InvalidOperationException("Excel 内容太少，识别不了课表");
+
+        // 分配二维网格前的硬上限：xlsx 理论上允许 1048576 × 16384，直接分配会 OOM。
+        if (maxRow + 1 > MaxGridRows || maxCol + 1 > MaxGridColumns)
+            throw new InvalidOperationException("表格行/列数超出上限（500×100）");
 
         var grid = new string[maxRow + 1, maxCol + 1];
         for (var r = 0; r <= maxRow; r++)
@@ -552,10 +573,21 @@ public static class TimetableExcelParser
     }
 
     // ---------- 周次 ----------
-    /// <summary>"1-4周,6-17周" / "8周" / "1-3周,6周,9-17周(单)" → 周次集合；解析不了返回 null</summary>
+    /// <summary>
+    /// "1-4周,6-17周" / "8周" / "1-3周,6周,9-17周(单)" → 周次集合；解析不了返回 null。
+    ///
+    /// <para>
+    /// 安全约束：周次必须落在 <see cref="MinWeek"/>..<see cref="MaxWeek"/>（1..60）内。
+    /// 旧实现对 <c>1-2000000000周</c> 会执行 20 亿次循环并向 SortedSet 插入，
+    /// 一个几 KB 的 xlsx 就能把进程 CPU / 内存打满（审计 BIZ-02 / G5）；
+    /// 超界 / 倒序 / 非法数字一律跳过，最终集合为空时返回 null。
+    /// </para>
+    /// </summary>
     public static List<int>? ParseWeekList(string? weeks)
     {
         if (string.IsNullOrWhiteSpace(weeks)) return null;
+        if (weeks.Length > MaxWeeksTextLength) return null;
+
         var text = weeks.Replace("周", "").Replace(" ", "").Replace("\u3000", "");
         if (text.Length == 0) return null;
         var set = new SortedSet<int>();
@@ -563,8 +595,19 @@ public static class TimetableExcelParser
         foreach (Match m in Regex.Matches(text, @"(\d+)(?:-(\d+))?(?:\((单|双)\)|(单|双))?"))
         {
             matched = true;
-            var a = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
-            var b = m.Groups[2].Success ? int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) : a;
+            if (!int.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var a))
+                continue;
+
+            var b = a;
+            if (m.Groups[2].Success &&
+                !int.TryParse(m.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out b))
+                continue;
+
+            // 超界 / 倒序一律跳过：属于非法数据，不能因为一个单元格把整份文件判为失败，
+            // 也不能让循环次数由文件内容决定。
+            if (a < MinWeek || b < MinWeek || a > MaxWeek || b > MaxWeek || b < a)
+                continue;
+
             var parity = m.Groups[3].Success ? m.Groups[3].Value : m.Groups[4].Value;
             for (var w = a; w <= b; w++)
             {

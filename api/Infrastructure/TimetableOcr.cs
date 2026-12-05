@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Formats;
 using SixLabors.ImageSharp.PixelFormats;
 
 namespace api.Infrastructure;
@@ -26,6 +27,22 @@ public static class TimetableOcr
     const int MaxPages = 5;
     static readonly TimeSpan PageTimeout = TimeSpan.FromSeconds(120);
 
+    /// <summary>PDF 渲染的最长边上限（px）：超大页面按 300dpi 全尺寸渲染会写满 /tmp 并 OOM。</summary>
+    const int MaxRenderDimension = 2400;
+
+    /// <summary>允许解码的图片像素上限（50MP，覆盖手机原图，远超课表截图需要）。</summary>
+    const int MaxImagePixels = 50_000_000;
+
+    /// <summary>允许解码的单边像素上限。</summary>
+    const int MaxImageDimension = 16384;
+
+    /// <summary>
+    /// OCR 全局并发闸门：每次识别都会拉起 pdftoppm / tesseract 子进程，
+    /// 单机同时跑多个会打满 CPU / 内存，这里串行化，排队超过 30s 直接返回「繁忙」。
+    /// </summary>
+    static readonly SemaphoreSlim ConcurrencyGate = new(1, 1);
+    static readonly TimeSpan ConcurrencyWaitTimeout = TimeSpan.FromSeconds(30);
+
     /// <summary>调试用：最近一次 OCR 的工作目录（KEEP_OCR_TEMP=1 时不会删除）。</summary>
     public static string? LastWorkDir { get; private set; }
 
@@ -33,19 +50,31 @@ public static class TimetableOcr
     static readonly Regex CjkRegex = new(@"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]", RegexOptions.Compiled);
 
     /// <summary>识别图片 / PDF 课表。extension 为小写扩展名（含点）。</summary>
-    public static async Task<ParsedTimetable> ParseAsync(string filePath, string extension)
+    /// <param name="filePath">已落盘的临时文件路径。</param>
+    /// <param name="extension">小写扩展名（含点）。</param>
+    /// <param name="cancellationToken">取消标记。</param>
+    public static async Task<ParsedTimetable> ParseAsync(
+        string filePath,
+        string extension,
+        CancellationToken cancellationToken = default)
     {
+        // 并发闸门：排队超时说明前面有任务在跑，直接让上层返回「稍后重试」而不是无限占线程。
+        if (!await ConcurrencyGate.WaitAsync(ConcurrencyWaitTimeout, cancellationToken))
+            throw new InvalidOperationException("OCR 处理繁忙，请稍后重试");
+
         var work = Path.Combine(Path.GetTempPath(), "timetable-ocr-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(work);
-        LastWorkDir = work;
         try
         {
+            Directory.CreateDirectory(work);
+            LastWorkDir = work;
+
             var pageImages = new List<string>();
             if (extension == ".pdf")
             {
                 var pattern = Path.Combine(work, "page");
                 var result = await RunAsync("pdftoppm",
-                    $"-r {RenderDpi} -png -f 1 -l {MaxPages} \"{filePath}\" \"{pattern}\"", PageTimeout);
+                    $"-r {RenderDpi} -scale-to {MaxRenderDimension} -png -f 1 -l {MaxPages} \"{filePath}\" \"{pattern}\"",
+                    PageTimeout);
                 if (result.ExitCode != 0)
                     throw new InvalidOperationException("PDF 渲染失败：" + Short(result.StdErr));
                 pageImages.AddRange(Directory.GetFiles(work, "page*.png").OrderBy(p => p, StringComparer.Ordinal));
@@ -64,7 +93,7 @@ public static class TimetableOcr
             {
                 try
                 {
-                    var cleaned = await PreprocessAsync(image, work);
+                    var cleaned = await PreprocessAsync(image, work, cancellationToken);
                     var lines = await OcrLinesAsync(cleaned, work);
                     if (lines.Count < 5)
                     {
@@ -92,6 +121,8 @@ public static class TimetableOcr
             {
                 try { Directory.Delete(work, true); } catch { /* 清理失败无所谓 */ }
             }
+
+            ConcurrencyGate.Release();
         }
     }
 
@@ -133,9 +164,29 @@ public static class TimetableOcr
     /// 这里把「一行/一列里暗像素超过 50%」的直线擦成白色，再交给 tesseract；
     /// 不依赖 OpenCV，只用项目已有的 ImageSharp。
     /// </summary>
-    static async Task<string> PreprocessAsync(string imagePath, string workDir)
+    static async Task<string> PreprocessAsync(string imagePath, string workDir, CancellationToken cancellationToken)
     {
-        using var image = await Image.LoadAsync<Rgba32>(imagePath);
+        // 解码前先用 Identify 只读文件头取宽高：声明超大尺寸的构造图（几 KB 可声明上亿像素）
+        // 如果直接 Load 会按 width×height×4 分配内存，单请求就能把进程 OOM。
+        await using (var identifyStream = System.IO.File.OpenRead(imagePath))
+        {
+            var info = await Image.IdentifyAsync(
+                new DecoderOptions { MaxFrames = 1, SkipMetadata = true },
+                identifyStream,
+                cancellationToken);
+            if (info.Width <= 0 || info.Height <= 0 ||
+                info.Width > MaxImageDimension || info.Height > MaxImageDimension ||
+                (long)info.Width * info.Height > MaxImagePixels)
+            {
+                throw new InvalidOperationException("图片尺寸过大，无法识别");
+            }
+        }
+
+        // DecoderOptions：只解首帧、跳过元数据，进一步降低内存 / CPU 峰值。
+        using var image = await Image.LoadAsync<Rgba32>(
+            new DecoderOptions { MaxFrames = 1, SkipMetadata = true },
+            imagePath,
+            cancellationToken);
         var width = image.Width;
         var height = image.Height;
         if (width < 50 || height < 50) return imagePath;

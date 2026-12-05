@@ -35,6 +35,12 @@ internal static class HeicImageLoader
     private const int MaxItems = 512;
     private const int MaxDerivationDepth = 8;
 
+    /// <summary>
+    /// 单边像素上限：即使总像素数未超限，超长 / 超宽图片也会让后续缩放 / 编码产生异常大的缓冲。
+    /// 与 FileService 的非 HEIC 上限保持一致（16384px）。
+    /// </summary>
+    private const int MaxDimension = 16384;
+
     private static readonly HeicDecodeOptions DecodeOptions = new(
         maxInputBytes: MaxInputBytes,
         maxPixels: MaxPixels,
@@ -53,6 +59,13 @@ internal static class HeicImageLoader
 
         // DecodePrimary 是纯 CPU 工作：放到线程池，避免占住请求线程。
         var decoded = await Task.Run(document.DecodePrimary, cancellationToken);
+
+        // 解码器自身已有 50MP / item 数上限，这里再补一道单边上限，避免极端长宽比。
+        if (decoded.Width <= 0 || decoded.Height <= 0 ||
+            decoded.Width > MaxDimension || decoded.Height > MaxDimension)
+        {
+            throw new InvalidOperationException("图片尺寸过大");
+        }
 
         return Image.LoadPixelData<Rgba32>(
             decoded.Pixels.Span,

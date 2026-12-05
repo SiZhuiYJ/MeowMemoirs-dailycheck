@@ -4,6 +4,7 @@ using api.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.SignalR;
 using System;
@@ -27,6 +28,25 @@ public class FriendsController(DailyCheckDbContext db, IHubContext<ChatHub> hubC
 {
     readonly DailyCheckDbContext _db = db;
     readonly IHubContext<ChatHub> _hubContext = hubContext;
+
+    /// <summary>好友搜索关键词最大长度：过长关键词只会变成全表扫描。</summary>
+    const int MaxKeywordLength = 32;
+
+    /// <summary>好友申请附言 / 拒绝原因上限（DB 为 varchar(255)）。</summary>
+    const int MaxReasonLength = 255;
+
+    /// <summary>
+    /// 转义 LIKE 通配符：<c>%</c> 会匹配所有有昵称的用户、<c>_</c> 可探测昵称长度，
+    /// 不转义等于绕过了「精确账号 + 昵称模糊」的搜索范围限制（审计 L-05）。
+    /// 采用反斜杠转义（MySQL LIKE 默认转义符），参数化由 EF 负责，不构成 SQL 注入面。
+    /// </summary>
+    /// <param name="value">用户关键词。</param>
+    /// <returns>转义后的 LIKE 模式片段。</returns>
+    static string EscapeLikePattern(string value)
+        => value
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("%", "\\%", StringComparison.Ordinal)
+            .Replace("_", "\\_", StringComparison.Ordinal);
 
     /// <summary>
     /// 获取当前用户的好友列表。
@@ -315,6 +335,7 @@ public class FriendsController(DailyCheckDbContext db, IHubContext<ChatHub> hubC
     /// <param name="keyword">搜索关键词。</param>
     /// <returns>用户搜索结果列表。</returns>
     [HttpGet("search")]
+    [EnableRateLimiting("write")]
     public async Task<ActionResult<List<FriendSearchResultDto>>> SearchUsers([FromQuery] string? keyword)
     {
         var userId = GetUserId();
@@ -323,6 +344,11 @@ public class FriendsController(DailyCheckDbContext db, IHubContext<ChatHub> hubC
         var normalizedKeyword = NormalizeReason(keyword);
         if (string.IsNullOrWhiteSpace(normalizedKeyword))
             return BadRequest(new { message = "keyword is required" });
+        if (normalizedKeyword.Length > MaxKeywordLength)
+            normalizedKeyword = normalizedKeyword[..MaxKeywordLength];
+
+        // 转义 % / _ / \，避免「搜索 % 枚举全站用户」与低成本全表扫描。
+        var likePattern = $"%{EscapeLikePattern(normalizedKeyword)}%";
 
         var now = DateTime.UtcNow;
         var users = await _db.Users
@@ -336,7 +362,7 @@ public class FriendsController(DailyCheckDbContext db, IHubContext<ChatHub> hubC
                     b.UserId == u.Id &&
                     b.BlockedUserId == userId) &&
                 (u.UserAccount == normalizedKeyword ||
-                 (u.NickName != null && EF.Functions.Like(u.NickName, $"%{normalizedKeyword}%"))))
+                 (u.NickName != null && EF.Functions.Like(u.NickName, likePattern))))
             .OrderByDescending(u => u.UserAccount == normalizedKeyword)
             .ThenByDescending(u => u.NickName == normalizedKeyword)
             .ThenBy(u => u.Id)
@@ -376,10 +402,15 @@ public class FriendsController(DailyCheckDbContext db, IHubContext<ChatHub> hubC
     /// <param name="request">好友申请请求参数。</param>
     /// <returns>申请详情或已建立的好友关系。</returns>
     [HttpPost("requests")]
+    [EnableRateLimiting("write")]
     public async Task<ActionResult<FriendRequestDto>> CreateFriendRequest(CreateFriendRequestRequest request)
     {
         var userId = GetUserId();
         await ExpirePendingRequests();
+
+        var requestMessage = NormalizeReason(request.RequestMessage);
+        if (requestMessage is { Length: > MaxReasonLength })
+            return BadRequest(new { message = $"好友申请附言不能超过 {MaxReasonLength} 个字符" });
 
         var receiver = await ResolveReceiver(request);
         if (receiver == null)
@@ -479,7 +510,7 @@ public class FriendsController(DailyCheckDbContext db, IHubContext<ChatHub> hubC
             RequesterUserId = userId,
             ReceiverUserId = receiver.Id,
             SourceConversationId = request.SourceConversationId,
-            RequestMessage = NormalizeReason(request.RequestMessage),
+            RequestMessage = requestMessage,
             RequestSource = NormalizeRequestSource(request.RequestSource),
             RequestStatus = "pending",
             ExpireAt = now.AddDays(7),
@@ -570,10 +601,14 @@ public class FriendsController(DailyCheckDbContext db, IHubContext<ChatHub> hubC
             return BadRequest(new { message = "Only pending friend requests can be rejected" });
 
         var now = DateTime.UtcNow;
+        var rejectReason = NormalizeReason(request?.RejectReason);
+        if (rejectReason is { Length: > MaxReasonLength })
+            return BadRequest(new { message = $"拒绝原因不能超过 {MaxReasonLength} 个字符" });
+
         friendRequest.RequestStatus = "rejected";
         friendRequest.HandledByUserId = userId;
         friendRequest.HandledAt = now;
-        friendRequest.RejectReason = NormalizeReason(request?.RejectReason);
+        friendRequest.RejectReason = rejectReason;
         friendRequest.UpdatedAt = now;
 
         await _db.SaveChangesAsync();
