@@ -24,6 +24,12 @@ if (apiBaseList.length === 0) {
   apiBaseList = ['https://meowmemoirs.cn'];
 }
 
+// 生产/正式包强制只保留第一个候选：多候选列表只应由开发脚本为局域网探测生成，
+// 若生产环境变量误带入多个地址，启动探测会把登录令牌发往不确定的主机（安全审计 FE-07）。
+if (import.meta.env.PROD && apiBaseList.length > 1) {
+  apiBaseList = [apiBaseList[0]!];
+}
+
 /** 候选接口基址（生产只有 1 个；小程序开发可能有多个，按顺序探测） */
 export const API_BASE_CANDIDATES: readonly string[] = apiBaseList;
 
@@ -65,6 +71,11 @@ if (authBaseList.length === 0 && import.meta.env.DEV) {
 
 if (authBaseList.length === 0) {
   authBaseList = ['https://auth.meowmemoirs.cn'];
+}
+
+// 同上：生产/正式包只允许一个认证基址，不做多候选探测。
+if (import.meta.env.PROD && authBaseList.length > 1) {
+  authBaseList = [authBaseList[0]!];
 }
 
 /** 候选认证服务基址（生产/H5 只有 1 个；小程序开发可能多个，运行时探测） */

@@ -54,7 +54,9 @@ let resolving: Promise<string> | null = null;
  * - 开发环境并行探测，首次成功的候选胜出；全部失败则回退第一个候选
  */
 export function resolveApiBase(): Promise<string> {
-  if (API_BASE_CANDIDATES.length <= 1) {
+  // 只有开发生成多候选时才探测（局域网换网段场景）；
+  // 生产/正式包固定用唯一基址，绝不把令牌发往探测出来的未知主机（安全审计 FE-07）。
+  if (!import.meta.env.DEV || API_BASE_CANDIDATES.length <= 1) {
     apiBase.value = API_BASE_CANDIDATES[0] ?? '';
     return Promise.resolve(apiBase.value);
   }

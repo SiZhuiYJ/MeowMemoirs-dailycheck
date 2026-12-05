@@ -185,8 +185,7 @@ async function handleWechatLogin() {
       provider: 'weixin',
       success: async function (loginRes) {
         const code = loginRes.code;
-        //	打印临时凭证
-        console.log(code)
+        // 不要打印临时凭证：code 是一次性登录凭证，会进 VConsole/设备日志（安全审计 FE-11）
         // 2. 调用后端接口
         const response = await http.post<any>('/mm/Auth/wechat/login-auto', { code: code });
         auth.setSession(response.data);
