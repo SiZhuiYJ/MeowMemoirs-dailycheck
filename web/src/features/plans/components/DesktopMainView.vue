@@ -3,7 +3,10 @@
 import PlanSidebar from "@/features/plans/components/PlanSidebar.vue";
 import CalendarCell from "./CalendarCell.vue";
 import { usePlansStore } from "@/stores";
-import { useYearMonthPicker } from "@/features/plans/composables/useYearMonthPicker";
+import {
+  getPlanMonthRange,
+  useYearMonthPicker,
+} from "@/features/plans/composables/useYearMonthPicker";
 
 interface Props {
   // selectedPlanId: number | null;
@@ -53,7 +56,8 @@ function getDayStatusClass(date: Date): string {
 
 // ——— 年 / 月快速选择（与移动端共用同一套逻辑） ———
 // 日历 header 的「上个月 / 下个月」只能一个月一个月翻，跨年份时很费劲。
-// 选中后直接改 checkinDate，由 home 的 watcher 拉取对应年月的数据（会走表体加载动画）。
+// 可选年份/月份限制在计划范围内；选中后直接改 checkinDate，
+// 由 home 的 watcher 拉取对应年月的数据（会走表体加载动画）。
 const {
   monthOptions,
   selectedYear,
@@ -61,7 +65,7 @@ const {
   yearOptions,
   handleYearChange,
   handleMonthChange,
-} = useYearMonthPicker(checkinDate);
+} = useYearMonthPicker(checkinDate, () => getPlanMonthRange(selectedPlan.value));
 </script>
 
 <template>
@@ -78,14 +82,14 @@ const {
             <span class="calendar-loading-spinner" aria-hidden="true"></span>
             正在加载月历数据…
           </span>
-          <!-- 年 / 月快速选择：跳转后 checkinDate 变化，home 会加载对应年月的打卡数据 -->
-          <div class="month-jump" role="group" aria-label="选择年份和月份">
-            <el-select :model-value="selectedYear" class="year-select" size="small" aria-label="选择年份"
-              @change="handleYearChange">
+          <!-- 年 / 月快速选择：只提供计划范围内的年月；跳转后 home 会加载对应年月的打卡数据 -->
+          <div class="month-jump" role="group" aria-label="选择年份和月份" title="只能选择计划范围内的年月">
+            <el-select :model-value="selectedYear" :disabled="yearOptions.length <= 1" class="year-select" size="small"
+              aria-label="选择年份" @change="handleYearChange">
               <el-option v-for="year in yearOptions" :key="year" :label="`${year} 年`" :value="year" />
             </el-select>
-            <el-select :model-value="selectedMonth" class="month-select" size="small" aria-label="选择月份"
-              @change="handleMonthChange">
+            <el-select :model-value="selectedMonth" :disabled="monthOptions.length <= 1" class="month-select" size="small"
+              aria-label="选择月份" @change="handleMonthChange">
               <el-option v-for="month in monthOptions" :key="month" :label="`${month} 月`" :value="month" />
             </el-select>
           </div>

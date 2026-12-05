@@ -8,6 +8,10 @@ import DesktopMainView from "@/features/plans/components/DesktopMainView.vue";
 import MobilePlanCards from "@/features/plans/components/MobilePlanCards.vue";
 import MobileCalendarPage from "@/features/plans/components/MobileCalendarPage.vue";
 import { usePlanCalendar } from "@/features/plans/composables/usePlanCalendar";
+import {
+  clampToPlanMonthRange,
+  getPlanMonthRange,
+} from "@/features/plans/composables/useYearMonthPicker";
 
 // 解构获取工具函数与日历状态（只实例化一次，避免重复的 watch / 重复请求）
 const {
@@ -50,6 +54,45 @@ onMounted(async () => {
   const first = plansStore.PlansItems[0];
   if (first) selectedPlanId.value = first.id;
 });
+
+/** 当前计划允许选择的年月范围（与桌面 / 移动端的年月下拉用同一套计算） */
+const planMonthRange = computed(() => getPlanMonthRange(selectedPlan.value));
+
+/** 当前展示年月 key，用来感知「月份变了」 */
+const displayedMonthKey = computed(() => {
+  const date = checkinDate.value;
+  return `${date.getFullYear()}-${date.getMonth() + 1}`;
+});
+
+/**
+ * 年月兜底：展示月份跑出计划范围时夹回最近的有效月份。
+ *
+ * 两种特殊情况：
+ * 1) 切到已结束 / 还没开始的计划（当前展示月不在计划内）→ 静默跳到最近的计划月份；
+ * 2) 用日历自带的上/下月、今天按钮翻出了计划范围 → 夹回并提示，
+ *    避免用户点了没反应、以为按钮坏了。
+ *
+ * flush: "sync" 保证在下面的加载 watcher 之前完成夹紧，不会为越界月份多发一次请求。
+ */
+watch(
+  [planMonthRange, displayedMonthKey],
+  ([range], [prevRange]) => {
+    if (!range) return;
+    const date = checkinDate.value;
+    const year = date.getFullYear();
+    const month = date.getMonth() + 1;
+    const clamped = clampToPlanMonthRange(year, month, range);
+    if (clamped.year === year && clamped.month === month) return;
+
+    checkinDate.value = new Date(clamped.year, clamped.month - 1, 1);
+
+    // 计划范围没变 → 是用户手动翻月越界；计划切换导致的跳动不提示，避免打扰
+    if (range === prevRange) {
+      notifyWarning("所选月份超出计划范围，已跳到最近的有效月份");
+    }
+  },
+  { flush: "sync" },
+);
 
 /**
  * 拉取「当前选中的计划 + 日历当前展示月份」的打卡数据。
