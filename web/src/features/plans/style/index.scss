@@ -26,6 +26,14 @@ html[data-short="true"] {
     padding: 4px;
   }
 
+  // 月历加载骨架屏与真实格子保持同样的紧凑内边距。
+  // CalendarCell 里的骨架屏子元素是 scoped 样式（inset 8px），
+  // 这里靠 html[data-short] 的属性选择器提高特异性覆盖成 4px。
+  .cell-skeleton__face,
+  .cell-skeleton__day {
+    inset: 4px;
+  }
+
   // 图例也一并收：横屏手机上每一行纵向空间都很紧张
   .legend {
     margin-top: 4px;

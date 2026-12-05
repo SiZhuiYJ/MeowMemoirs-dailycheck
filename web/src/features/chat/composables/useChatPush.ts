@@ -216,7 +216,7 @@ export function useChatPush(options: PushOptions) {
 
     const connectStartedAt = Date.now();
     telemetry.track("signalr", "signalr-connect-start", {
-      tokenTail: token.slice(-12),
+      // 不上报令牌片段：埋点日志对全站登录用户可读（安全审计 FE-03）
       baseUrl: options.getBaseUrl(),
       online: typeof navigator === "undefined" ? true : navigator.onLine,
     }, "info");

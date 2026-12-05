@@ -1,10 +1,10 @@
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { usePlansStore, useCheckinsStore } from "@/stores";
 import { storeToRefs } from "pinia";
 import { toLocalDateOnlyString } from "@/utils/date";
 export function usePlanCalendar() {
   const { PlansItems } = storeToRefs(usePlansStore());
-  const { calendarByPlan } = storeToRefs(useCheckinsStore());
+  const { calendarByPlan, calendarLoading } = storeToRefs(useCheckinsStore());
 
   const today = new Date();
   const currentYear = ref(today.getFullYear());
@@ -208,11 +208,12 @@ export function usePlanCalendar() {
     const plan = PlansItems.value.find((x) => x.id === planId);
     return plan?.timeSlots?.length ?? 0;
   }
-  watch(checkinDate, (newDate) => {
-    console.log("checkinDate changed:", newDate);
-    if (!selectedPlanId.value) return;
-    useCheckinsStore().loadCalendar(selectedPlanId.value, newDate.getFullYear(), newDate.getMonth() + 1);
-  });
+
+  // 说明：月历数据的拉取（计划切换 / 翻月）统一由使用方 watch
+  // 「selectedPlanId + checkinDate 的年月」后调用 checkinsStore.loadCalendar 完成。
+  // 这里不再自己 watch checkinDate 去请求 —— 之前 view 与本组合式函数各拉一次，
+  // 同一次翻月会发出两个重复请求，而且计划切换时用的月份还可能和日历显示的不一致。
+
   return {
     // 响应式数据
     currentYear,
@@ -220,6 +221,8 @@ export function usePlanCalendar() {
     selectedPlanId,
     checkinDate,
     selectedPlan,
+    // 月历加载状态（骨架屏 / 加载动画用）
+    calendarLoading,
 
     // 计算属性
     monthDays,

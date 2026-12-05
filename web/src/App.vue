@@ -8,7 +8,7 @@ import { useAuthStore } from "@/stores";
 /**
  * 埋点诊断入口（悬浮按钮）。
  * 有错误事件时显示红点，方便在手机上直接点开看「刚才报了什么」。
- * 关闭方式：.env 里设 VITE_TELEMETRY_DEBUG=false
+ * 默认关闭，开启方式：.env 里设 VITE_TELEMETRY_DEBUG=true（生产构建默认 false）
  */
 const telemetryDebugEnabled = telemetry.isDebugEnabled();
 const route = useRoute();

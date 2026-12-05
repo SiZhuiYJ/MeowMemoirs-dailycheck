@@ -7,6 +7,8 @@ import { usePlansStore } from "@/stores";
 interface Props {
   // selectedPlanId: number | null;
   // checkinDate: Date;
+  /** 月历数据是否加载中：为 true 时格子渲染骨架屏，避免空白/默认状态被误读 */
+  loading?: boolean;
   getDayStatusClass: (date: Date) => string;
   getDayStatusStyle: (date: Date) => string;
 }
@@ -21,7 +23,9 @@ interface Emits {
 const selectedPlanId = defineModel<number | null>("selectedPlanId");
 const checkinDate = defineModel<Date>("checkinDate");
 
-const props = defineProps<Props>();
+const props = withDefaults(defineProps<Props>(), {
+  loading: false,
+});
 const emit = defineEmits<Emits>();
 
 const plansStore = usePlansStore();
@@ -45,6 +49,15 @@ function formatDayLabel(value: string): string {
 function getDayStatusClass(date: Date): string {
   return props.getDayStatusClass(date);
 }
+
+/**
+ * 数据加载完成后格子的入场延迟（毫秒）。
+ * 按周几逐列错开，形成一道从左到右的淡入波纹，让「骨架屏 → 真实状态」的切换更柔和。
+ */
+function getCellEnterDelay(date: Date): number {
+  const weekdayFromMonday = (date.getDay() + 6) % 7;
+  return weekdayFromMonday * 26;
+}
 </script>
 
 <template>
@@ -60,21 +73,39 @@ function getDayStatusClass(date: Date): string {
         <div class="header-row" v-if="selectedPlan">
           <h2>{{ selectedPlan.title }}</h2>
           <button class="icon-btn" @click="emit('edit')">✎</button>
+          <!-- 加载提示：网络慢时明确告诉用户数据还在路上，而不是让空格子看起来像「全错过了」 -->
+          <span
+            v-if="props.loading"
+            class="calendar-loading-hint"
+            role="status"
+            aria-live="polite"
+          >
+            <span class="calendar-loading-spinner" aria-hidden="true"></span>
+            正在加载月历数据…
+          </span>
         </div>
         <h2 v-else>请选择一个打卡计划</h2>
       </div>
 
-      <el-calendar v-model="checkinDate">
-        <template #date-cell="{ data }">
-          <CalendarCell
-            :date="data.date"
-            :day-label="formatDayLabel(data.day)"
-            :status-class="getDayStatusClass(data.date)"
-            :status-style="getDayStatusStyle(data.date)"
-            @click="handleDateClick"
-          />
-        </template>
-      </el-calendar>
+      <div
+        class="calendar-shell"
+        :class="{ 'is-loading': props.loading }"
+        :aria-busy="props.loading"
+      >
+        <el-calendar v-model="checkinDate">
+          <template #date-cell="{ data }">
+            <CalendarCell
+              :date="data.date"
+              :day-label="formatDayLabel(data.day)"
+              :enter-delay="getCellEnterDelay(data.date)"
+              :loading="props.loading"
+              :status-class="getDayStatusClass(data.date)"
+              :status-style="getDayStatusStyle(data.date)"
+              @click="handleDateClick"
+            />
+          </template>
+        </el-calendar>
+      </div>
 
       <div class="legend">
         <span class="dot success"></span> 正常打卡
@@ -105,6 +136,91 @@ function getDayStatusClass(date: Date): string {
 
 .calendar-header {
   margin-bottom: 8px;
+}
+
+// ——— 月历加载动画 ———
+// 加载期间每个格子由 CalendarCell 渲染 shimmer 骨架屏（避免空数据被误读成「错过打卡」），
+// 容器这里负责「加载中 / 数据到位」两种状态的切换，以及数据到位后的逐列淡入。
+.calendar-shell {
+  position: relative;
+}
+
+// 数据到位（loading 结束）时，格子执行一次淡入上浮。
+// 加载中会禁用这段动画，所以 `.is-loading` class 的移除本身就是触发点：
+// 从骨架屏切回真实状态时，格子按周几逐列（延迟来自 CalendarCell 的 enterDelay）浮现。
+.calendar-shell :deep(.el-calendar-table tbody td .el-calendar-day > div) {
+  animation: calendar-cell-in 0.3s ease-out both;
+}
+
+.calendar-shell.is-loading
+  :deep(.el-calendar-table tbody td .el-calendar-day > div) {
+  animation: none;
+}
+
+// 加载中的格子点击被骨架屏吞掉、不打开详情：去掉 Element Plus 的 hover 高亮和手型，
+// 避免看起来「能点」。
+.calendar-shell.is-loading :deep(.el-calendar-table .el-calendar-day:hover) {
+  background-color: transparent;
+  cursor: default;
+}
+
+@keyframes calendar-cell-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.calendar-loading-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  animation: calendar-loading-hint-in 0.2s ease-out both;
+}
+
+.calendar-loading-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--theme-color-soft);
+  border-top-color: var(--theme-color-strong);
+  border-radius: 999px;
+  animation: calendar-loading-spin 0.7s linear infinite;
+}
+
+@keyframes calendar-loading-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes calendar-loading-hint-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+// 尊重「减少动态效果」的系统设置：保留文字提示，去掉持续动画
+@media (prefers-reduced-motion: reduce) {
+  .calendar-shell :deep(.el-calendar-table tbody td .el-calendar-day > div),
+  .calendar-loading-hint,
+  .calendar-loading-spinner {
+    animation: none;
+  }
 }
 
 // 小屏紧凑密度：横屏手机（852x393）走的就是这套桌面结构，

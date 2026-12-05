@@ -158,6 +158,32 @@ async function fetchDetail(): Promise<void> {
     detailLoading.value = false;
   }
 }
+
+/**
+ * 打卡 / 补签成功后刷新当前展示月份的月历数据。
+ *
+ * 只刷新抽屉自己的详情是不够的：月历格子还在用打卡前的数据，刚打完卡的那天仍会显示
+ * 「错过」，正好是加载动画要消除的误导。这里顺带触发一次月份加载，
+ * 桌面月历会走骨架屏 → 逐列淡入，关闭抽屉时展示的就是最新状态。
+ */
+async function refreshMonthCalendar(): Promise<void> {
+  try {
+    await useCheckinsStore().loadCalendar(
+      props.planId,
+      props.date.getFullYear(),
+      props.date.getMonth() + 1,
+    );
+  } catch {
+    // 月历刷新失败不阻断抽屉流程；具体错误已由 http 层提示
+  }
+}
+
+/** 打卡成功：同时刷新抽屉详情和月历格子状态 */
+function handleCheckinSuccess(): void {
+  void fetchDetail();
+  void refreshMonthCalendar();
+}
+
 /**
  * 关闭抽屉时清理数据
  */
@@ -246,7 +272,7 @@ const slotStatuses = (slot: TimeSlotDto): CheckinStatus => {
     <el-scrollbar wrap-style="max-height: calc(var(--app-h) - 80px);" view-class="drawer-body">
       <el-skeleton v-if="detailLoading" class="detail" :rows="getPlanTimeLength(props.planId)" animated />
       <div v-else-if="props.mode == 'default'" class="detail">
-        <CheckinForm v-if="!detail || !detail[0]" :plan-id="props.planId" :date="props.date" @success="fetchDetail" />
+        <CheckinForm v-if="!detail || !detail[0]" :plan-id="props.planId" :date="props.date" @success="handleCheckinSuccess" />
         <CheckinDetailItem v-else :key="`detail-${detailVersion}`" :checkin-detail="detail[0]"
           :image-object-urls="imageObjectUrls" v-viewport="viewportImages(detail[0].imageUrls)" />
       </div>
@@ -267,7 +293,7 @@ const slotStatuses = (slot: TimeSlotDto): CheckinStatus => {
             :image-object-urls="imageObjectUrls" noStatus
             v-viewport="viewportImages(findDetailById(item.id)!.imageUrls)" />
           <CheckinForm v-else :plan-id="props.planId" :date="props.date" :time-slot-id="item.id"
-            @success="fetchDetail" />
+            @success="handleCheckinSuccess" />
         </el-collapse-item>
       </el-collapse>
     </el-scrollbar>

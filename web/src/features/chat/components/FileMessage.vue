@@ -104,21 +104,37 @@ const coverImageRef = ref<HTMLImageElement | null>(null);
 
 const { requestBlobUrl, requestDownload, downloadAndSaveFile } = useFileDownloader();
 
+/**
+ * 只允许「本地资源」与「同源相对路径」作为媒体地址：
+ * - `blob:` / `data:`：本端刚上传/下载的预览，不发起额外网络请求；
+ * - `/` 开头：同源相对路径（后端返回的 /mm/files/... 之类）。
+ * 其它（尤其是 http(s) 外链）一律丢弃。
+ *
+ * `extra` 可以由任意客户端伪造并由后端原样存储（安全审计 FE-09 / 后端 L-03），
+ * 直接塞进 `<img>/<video>` 会变成跟踪像素，把 IP/UA/打开时间泄露给第三方。
+ */
+function sanitizeAssetUrl(url: unknown): string {
+  const value = typeof url === "string" ? url.trim() : "";
+  if (!value) return "";
+  if (value.startsWith("blob:") || value.startsWith("data:")) return value;
+  if (value.startsWith("/")) return value;
+  return "";
+}
+
 const imageDisplayUrl = computed(() => {
-  const localPreviewUrl = fileExtra.value?.localPreviewUrl;
+  const localPreviewUrl = sanitizeAssetUrl(fileExtra.value?.localPreviewUrl);
   if (localPreviewUrl) return localPreviewUrl;
 
-  if (previewUrl.value) return previewUrl.value;
+  const loadedUrl = sanitizeAssetUrl(previewUrl.value);
+  if (loadedUrl) return loadedUrl;
 
-  const fileUrl = fileExtra.value?.fileUrl;
-  if (fileUrl && (fileUrl.startsWith('blob:') || fileUrl.startsWith('data:'))) {
-    return fileUrl;
-  }
-
-  return '';
+  return sanitizeAssetUrl(fileExtra.value?.fileUrl);
 });
-const videoCoverUrl = computed(() =>
-  fileExtra.value?.localThumbnailUrl || thumbnailUrl.value || '',
+const videoCoverUrl = computed(
+  () =>
+    sanitizeAssetUrl(fileExtra.value?.localThumbnailUrl) ||
+    sanitizeAssetUrl(thumbnailUrl.value) ||
+    '',
 );
 const uploadMaskStyle = computed(() => ({
   '--upload-progress': `${uploadProgress.value}%`,

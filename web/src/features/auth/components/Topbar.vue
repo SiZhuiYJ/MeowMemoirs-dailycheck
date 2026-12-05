@@ -84,12 +84,19 @@ const authStore = useAuthStore();
 const { theme, toggleTheme } = useTheme();
 const themeColorDialogVisible = ref(false);
 
-function handleCommand(command: string): void {
+async function handleCommand(command: string): Promise<void> {
   if (command === "logout") {
-    // 先让服务端撤销令牌：短令牌有效期 30 分钟，只清本地会让旧令牌在有效期内仍然可用
-    void authApi.logout().catch(() => undefined);
-    authStore.clear();
-    router.push("/login");
+    // 先让服务端撤销令牌：短令牌有效期 30 分钟，只清本地会让旧令牌在有效期内仍然可用。
+    // 必须 await：请求拦截器在微任务里读取 accessToken，同步 clear() 会先清空令牌，
+    // 导致 logout 请求不带 Authorization → 服务端撤销失效（安全审计 FE-06）。
+    try {
+      await authApi.logout();
+    } catch {
+      /* 网络失败也继续本地登出，避免用户卡在登录态 */
+    } finally {
+      // clear() 内部已经 router.push("/login")，这里不要重复跳转
+      authStore.clear();
+    }
   } else if (command === "profile") {
     // openProfileDialog();
     router.push("/setting");

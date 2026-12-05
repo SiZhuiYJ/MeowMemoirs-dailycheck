@@ -104,7 +104,6 @@ export const useAuthStore = defineStore("auth", () => {
     if (!options?.silent) {
       telemetry.track("auth", "auth-session-adopted", {
         reason: "其他标签页已刷新令牌，直接复用避免互相踢下线",
-        accessTokenTail: String(persisted.accessToken).slice(-12),
       }, "info");
     }
     return true;

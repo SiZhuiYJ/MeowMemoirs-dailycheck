@@ -63,7 +63,9 @@ export { getFlows, getRunningFlows, clearFlows };
 
 const ENABLED = import.meta.env.VITE_TELEMETRY_ENABLED !== "false";
 const REPORT_ENABLED = import.meta.env.VITE_TELEMETRY_REPORT !== "false";
-const DEBUG_ENABLED = import.meta.env.VITE_TELEMETRY_DEBUG !== "false";
+// 诊断页/悬浮入口默认关闭，必须显式 opt-in（VITE_TELEMETRY_DEBUG=true）。
+// 旧默认是「未设置即开启」，导致生产构建默认暴露公开诊断页（安全审计 FE-05）。
+const DEBUG_ENABLED = import.meta.env.VITE_TELEMETRY_DEBUG === "true";
 const REPORT_URL = `${API_BASE_URL}/mm/Telemetry/events`;
 const FLUSH_INTERVAL_MS = 15000;
 const ERROR_FLUSH_DELAY_MS = 2000;

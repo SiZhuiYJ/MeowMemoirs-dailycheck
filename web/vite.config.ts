@@ -185,7 +185,8 @@ export default defineConfig(({ mode }) => {
     // 使用相对地址（VITE_API_BASE_URL=/）时，请求会打到 Vite 自身再走代理。
     // 这样可以显式指定本地后端（VITE_API_PROXY_TARGET），
     // 既不受本机 IP 变化影响，也不需要后端配置 CORS。
-    if (!raw || raw === "/") return env.VITE_API_PROXY_TARGET?.trim() || "https://8.137.127.7";
+    // 兜底必须是本机回环地址：绝不能在开发配置里硬编码公网生产 IP/域名（安全审计 FE-10）。
+    if (!raw || raw === "/") return env.VITE_API_PROXY_TARGET?.trim() || "http://127.0.0.1:5210";
 
     try {
       return new URL(raw).origin;
@@ -193,12 +194,6 @@ export default defineConfig(({ mode }) => {
       return raw.replace(/\/+$/, "");
     }
   })();
-  const apiProxyHeaders =
-    apiProxyTarget === "https://8.137.127.7"
-      ? {
-        host: "check.meowmemoirs.cn",
-      }
-      : undefined;
   // 认证服务（auth/）默认跑在本机 5212；开发时 /mm/Auth、/mm/LoginRecords
   // 由 Vite 代理过去，浏览器仍然同源，不需要 CORS。
   const authProxyTarget = env.VITE_AUTH_PROXY_TARGET?.trim() || "http://127.0.0.1:5212";
@@ -280,7 +275,6 @@ export default defineConfig(({ mode }) => {
         },
         "/mm": {
           target: apiProxyTarget,
-          headers: apiProxyHeaders,
           //* 忽略https证书错误 */
           changeOrigin: true,
           // 允许代理服务器使用自签名证书

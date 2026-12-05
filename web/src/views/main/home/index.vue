@@ -9,16 +9,9 @@ import MobilePlanCards from "@/features/plans/components/MobilePlanCards.vue";
 import MobileCalendarPage from "@/features/plans/components/MobileCalendarPage.vue";
 import { usePlanCalendar } from "@/features/plans/composables/usePlanCalendar";
 
-// 解构获取工具函数
-const { parseDateOnly } = usePlanCalendar();
-
-const plansStore = usePlansStore();
-const checkinsStore = useCheckinsStore();
-
-// 使用组合式函数管理日历逻辑
+// 解构获取工具函数与日历状态（只实例化一次，避免重复的 watch / 重复请求）
 const {
-  currentYear,
-  currentMonth,
+  parseDateOnly,
   selectedPlanId,
   checkinDate,
   selectedPlan,
@@ -29,7 +22,11 @@ const {
   getMiniDayClassForPlan,
   getDayStatusClass,
   getDayStatusStyle,
+  calendarLoading,
 } = usePlanCalendar();
+
+const plansStore = usePlansStore();
+const checkinsStore = useCheckinsStore();
 
 const showPlanDrawer = ref(false);
 const drawerPlan = ref<PlanSummary | null>(null);
@@ -54,16 +51,29 @@ onMounted(async () => {
   if (first) selectedPlanId.value = first.id;
 });
 
+/**
+ * 拉取「当前选中的计划 + 日历当前展示月份」的打卡数据。
+ *
+ * 月份来源用 el-calendar 的 v-model（checkinDate）里的年月：
+ * 翻月、点相邻月份的格子时 el-calendar 都会更新 checkinDate，只有这样才能拉到
+ * 与界面显示一致的月份（之前用 currentYear/currentMonth，翻月后切计划会拉到错误的月份）。
+ * 依赖只取「计划 id + 年 + 月」，同月内点选日期不会重复请求。
+ */
 watch(
-  () => [selectedPlanId.value, currentYear.value, currentMonth.value] as [number | null, number, number],
-  async (vals: [number | null, number, number]) => {
-    const planId = vals[0];
-    if (!planId) return;
-    await checkinsStore.loadCalendar(
-      planId,
-      currentYear.value,
-      currentMonth.value,
-    );
+  [
+    () => selectedPlanId.value,
+    () => checkinDate.value.getFullYear(),
+    () => checkinDate.value.getMonth() + 1,
+  ],
+  async ([planId, year, month]) => {
+    if (planId == null) return;
+    try {
+      await checkinsStore.loadCalendar(planId, year, month);
+    } catch {
+      // 错误提示由 http 层统一处理（业务/网络错误已 toast，401 会走登录流程）。
+      // 这里吞掉 rejection：否则 watcher 的异步失败会冒到全局 errorHandler，
+      // 被误报成「页面渲染异常，请刷新后重试」。
+    }
   },
   { immediate: true },
 );
@@ -166,7 +176,8 @@ function handleOpenCheckinFromDetail(): void {
 <template>
   <el-scrollbar :wrap-style="scrollWrapStyle" view-class="dashboard" class="custom-scrollbar">
     <DesktopMainView v-model:selected-plan-id="selectedPlanId" v-model:checkin-date="checkinDate"
-      :get-day-status-class="getDayStatusClass" :get-day-status-style="getDayStatusStyle" @create="handleCreatePlan"
+      :loading="calendarLoading" :get-day-status-class="getDayStatusClass"
+      :get-day-status-style="getDayStatusStyle" @create="handleCreatePlan"
       @edit="handleEditPlan" @date-click="handleDateClick" />
 
     <MobilePlanCards :mobile-mode="mobileMode" :progress-percent-by-plan="progressPercentByPlan"

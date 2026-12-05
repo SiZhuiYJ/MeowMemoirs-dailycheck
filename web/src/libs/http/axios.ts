@@ -239,7 +239,8 @@ class MM {
       telemetry.track("auth", "auth-refresh-rejected", {
         url: config.url,
         status,
-        serverMessage: this.getResponseErrorMessage(error),
+        // 服务端报错可能含敏感信息，上报前截断（埋点日志全站可读，见安全审计 FE-03）
+        serverMessage: this.getResponseErrorMessage(error).slice(0, 200),
       }, "error");
       this.clearAuthAndRedirect(`刷新令牌被服务端拒绝(${status})`);
       return Promise.reject({ ...error, hasClearedAuth: true });
@@ -253,8 +254,8 @@ class MM {
         hadRefreshToken: Boolean(auth.refreshToken),
         alreadyRetried: Boolean(config._retry),
         skipAuthRefresh: Boolean(config.skipAuthRefresh),
-        serverMessage: this.getResponseErrorMessage(error),
-        accessTokenTail: auth.accessToken ? String(auth.accessToken).slice(-12) : null,
+        // 服务端报错可能含敏感信息，上报前截断（埋点日志全站可读，见安全审计 FE-03）
+        serverMessage: this.getResponseErrorMessage(error).slice(0, 200),
       }, "warn");
     }
 
@@ -327,7 +328,7 @@ class MM {
       }
 
       telemetry.track("auth", "auth-refresh-start", {
-        refreshTokenTail: auth.refreshToken ? String(auth.refreshToken).slice(-12) : null,
+        // 不在埋点里记录任何令牌片段：埋点通道匿名可写、日志全站可读
         reason: "收到 401 后自动刷新",
       }, "info");
 
@@ -341,7 +342,6 @@ class MM {
           auth.setSession(refreshResponse.data);
           telemetry.track("auth", "auth-refresh-success", {
             inMs: Date.now() - startedAt,
-            newAccessTokenTail: String(refreshResponse.data?.token ?? "").slice(-12),
             expiresAt: refreshResponse.data?.accessTokenExpiresAt,
           }, "info");
         })
@@ -375,8 +375,6 @@ class MM {
     telemetry.track("auth", "auth-force-logout", {
       reason,
       route: router.currentRoute.value.fullPath,
-      accessTokenTail: auth.accessToken ? String(auth.accessToken).slice(-12) : null,
-      refreshTokenTail: auth.refreshToken ? String(auth.refreshToken).slice(-12) : null,
     }, "error");
     // 强制登出前先落盘并上报，避免跳转/刷新把现场丢掉
     telemetry.flush(true);

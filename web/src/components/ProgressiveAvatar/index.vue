@@ -142,7 +142,7 @@ function toggleImagePreview() {
   }
 
   &.square {
-    border-radius: 6px;
+    border-radius: 5px;
   }
 }
 

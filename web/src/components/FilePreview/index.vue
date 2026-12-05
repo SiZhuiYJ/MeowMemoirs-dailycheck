@@ -11,7 +11,6 @@ const OfficeDocxPreview = defineAsyncComponent(() => import('./renderers/officeD
 const OfficePptxPreview = defineAsyncComponent(() => import('./renderers/officePptx'))
 const OfficeExcelPreview = defineAsyncComponent(() => import('./renderers/officeExcel'))
 const OfficePdfPreview = defineAsyncComponent(() => import('./renderers/officePdf'))
-const MarkdownPreview = defineAsyncComponent(() => import('@/components/MDPreview/preview'))
 
 interface FileItem {
   name: string
@@ -904,7 +903,7 @@ watch(currentIndex, (newIndex) => {
 // ⚠️ 必须 immediate：本组件由父级 `<FilePreview v-if="galleryVisible">` 挂载，
 // 挂载时 currentFile 已经有值 —— 不带 immediate 的 watch 只在**之后变化**时触发，
 // 于是首次打开时转换不会发生，content 一直是 null，
-// `.txt-preview` / `.markdown-preview` 里 v-if="content" 的内容永远不渲染
+// `.txt-preview`（.md 也走这里的纯文本预览）里 v-if="content" 的内容永远不渲染
 // （表现为「.md / .txt 预览是空白」）。
 watch(
   currentFile,
@@ -1141,14 +1140,8 @@ onUnmounted(() => {
                   </object>
                 </div>
 
-                <div v-else-if="getFileType(file) === 'text'" class="txt-preview">
+                <div v-else-if="getFileType(file) === 'text' || getFileType(file) === 'md'" class="txt-preview">
                   <pre v-if="index === currentIndex && content">{{ content }}</pre>
-                </div>
-
-                <div v-else-if="getFileType(file) === 'md'" class="markdown-preview">
-                  <el-scrollbar>
-                    <MarkdownPreview v-if="index === currentIndex && content" :text="content" />
-                  </el-scrollbar>
                 </div>
 
                 <div v-else-if="['doc', 'xls', 'ppt'].includes(getFileType(file))" class="unsupported-preview">

@@ -68,8 +68,12 @@ router.beforeEach(
     // 1、NProgress 开始
     nprogress.start();
 
-    // 诊断页：不做登录校验，也不触发初始用户信息请求，保证任何时候都能打开
+    // 诊断页：未显式开启埋点调试时一律按 404 处理（生产默认关闭，安全审计 FE-05）。
+    // 开启时不做登录校验，也不触发初始用户信息请求，保证任何时候都能打开。
     if (to.path === "/debug/telemetry") {
+      if (!telemetry.isDebugEnabled()) {
+        return next({ path: "/404", replace: true });
+      }
       return next();
     }
 
