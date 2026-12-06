@@ -54,7 +54,7 @@ onBeforeUnmount(() => {
 
 <template>
     <!-- 触发器做成可聚焦的按钮形态：原 el-dropdown 触发器可用键盘操作，
-         这里补上 tabindex / Enter / 空格 / Esc，避免键盘用户打不开或关不掉菜单。 -->
+        这里补上 tabindex / Enter / 空格 / Esc，避免键盘用户打不开或关不掉菜单。 -->
     <label ref="rootRef" class="main" role="button" tabindex="0" aria-haspopup="menu" :aria-expanded="isOpen"
         @keydown.enter.prevent="toggleMenu" @keydown.space.prevent="toggleMenu" @keydown.esc="isOpen = false">
         <slot name="title"></slot>

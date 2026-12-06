@@ -50,6 +50,13 @@ function handleClick() {
     opacity: 0;
     font-size: 12px;
     line-height: 17px;
+    // 单个菜单项默认与下拉框（SettingsMenu 的 label.main）同高：
+    // 两者都取 --shell-control-h（桌面 32px / 手机 24px）。
+    // 用 min-height 而不是固定 height，菜单项文字换行时仍能向下撑开。
+    min-height: var(--shell-control-h, 32px);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
 }
 
 .menu-list::after {

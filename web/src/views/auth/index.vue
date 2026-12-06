@@ -262,6 +262,14 @@ onUnmounted(() => {
 <style scoped lang="scss">
 @use "@/styles/responsive-mixins" as rp;
 
+// 背景图兜底：图片还没下载完 / 加载失败时，仍能看到原来的主题色渐变，
+// 不会闪出一块纯色或白底。
+$login-bg-fallback: radial-gradient(
+  circle at top,
+  color-mix(in srgb, var(--theme-color) 16%, var(--bg-color)),
+  var(--bg-color)
+);
+
 .auth-container {
   width: 100%;
   // --app-h 跟随地址栏/软键盘变化，移动端比 100vh 准确。
@@ -272,12 +280,21 @@ onUnmounted(() => {
   // 让开刘海与手势条，避免卡片贴到状态栏或系统手势区。
   padding: calc(12px + var(--safe-top)) calc(12px + var(--safe-right)) calc(12px + var(--safe-bottom)) calc(12px + var(--safe-left));
   box-sizing: border-box;
-  // 顶部带一点主题色，和登录卡片/按钮的粉色系统一
-  background: radial-gradient(
-    circle at top,
-    color-mix(in srgb, var(--theme-color) 16%, var(--bg-color)),
-    var(--bg-color)
-  );
+  // 登录页背景：PC 端用横版图（public/images/login/pc.webp）。
+  // 第一层背景图铺满（cover），第二层是主题色渐变兜底。
+  background-color: var(--bg-color);
+  background-image: url("/images/login/pc.webp"), $login-bg-fallback;
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+
+// 移动端（竖屏且宽度 ≤768，与 html[data-layout="mobile"] 的判定一致）
+// 换竖版背景图：手机屏幕是竖的，用 9:16 的图 cover 后几乎不裁切。
+@include rp.phone {
+  .auth-container {
+    background-image: url("/images/login/mobile.webp"), $login-bg-fallback;
+  }
 }
 
 .auth-card {
