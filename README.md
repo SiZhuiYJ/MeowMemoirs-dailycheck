@@ -62,6 +62,13 @@
 - 部署、配置、回滚与排错：[docs/认证拆分部署.md](docs/认证拆分部署.md)；
   迁移脚本说明：[sql/identity/README.md](sql/identity/README.md)。
 
+### 数据库管理（本机）
+
+- **WhoDB**：`127.0.0.1:8090`（Go 版，已配置 MySQL/Redis）。
+- **DbGate**：`127.0.0.1:8095`（Web 版，账号/密码/服务管理见
+  [docs/DbGate部署.md](docs/DbGate部署.md)）。
+- 两者都只建议在局域网/受保护入口使用；不要把 3306 直接暴露公网。
+
 ---
 
 ## 环境要求
