@@ -2,6 +2,7 @@
 import ProgressiveAvatar from "@/components/ProgressiveAvatar/index.vue";
 import { Bell, MuteNotification } from "@element-plus/icons-vue";
 import { createAvatarUploadFormData } from "@/utils/avatar";
+import { notifySuccess, notifyError, notifyWarning, notifyInfo } from "@/utils/notification";
 import { computed, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
 import { storeToRefs } from "pinia";
@@ -243,9 +244,9 @@ async function handleSaveFriendRemark() {
 
     resetFriendRemarkEditor();
     emit("update:conversation");
-    ElMessage.success(friendRemarkValue.value ? "Remark updated" : "Remark cleared");
+    notifySuccess(friendRemarkValue.value ? "Remark updated" : "Remark cleared");
   } catch (error) {
-    ElMessage.error(getErrorMessage(error, "Failed to update remark"));
+    notifyError(getErrorMessage(error, "Failed to update remark"));
   } finally {
     savingFriendRemark.value = false;
   }
@@ -274,10 +275,10 @@ async function handleDeleteFriend() {
 
     resetFriendRemarkEditor();
     emit("update:conversation");
-    ElMessage.success("Friend deleted");
+    notifySuccess("Friend deleted");
   } catch (error) {
     if (error !== "cancel") {
-      ElMessage.error(getErrorMessage(error, "Failed to delete friend"));
+      notifyError(getErrorMessage(error, "Failed to delete friend"));
     }
   } finally {
     deletingFriend.value = false;
@@ -305,7 +306,7 @@ async function loadFriends() {
     const { data } = await getFriends();
     friends.value = data;
   } catch (error) {
-    ElMessage.error(getErrorMessage(error, "加载好友列表失败"));
+    notifyError(getErrorMessage(error, "加载好友列表失败"));
   } finally {
     friendLoading.value = false;
   }
@@ -356,9 +357,9 @@ async function handleAvatarChange(event: Event) {
     const { data } = await uploadConversationAvatarApi(props.conversation.id, formData);
     props.conversation.avatarKey = data.key;
     emit("update:conversation");
-    ElMessage.success("群头像已更新");
+    notifySuccess("群头像已更新");
   } catch (error) {
-    ElMessage.error(getErrorMessage(error, "群头像上传失败"));
+    notifyError(getErrorMessage(error, "群头像上传失败"));
   } finally {
     uploadingAvatar.value = false;
   }
@@ -381,9 +382,9 @@ async function handleToggleMemberRole(member: ConversationMember) {
     });
     applyConversationDetail(data);
     emit("update:conversation");
-    ElMessage.success(nextRole === "admin" ? "已设为管理员" : "已设为普通成员");
+    notifySuccess(nextRole === "admin" ? "已设为管理员" : "已设为普通成员");
   } catch (error) {
-    ElMessage.error(getErrorMessage(error, "成员权限更新失败"));
+    notifyError(getErrorMessage(error, "成员权限更新失败"));
   } finally {
     roleUpdatingUserId.value = null;
   }
@@ -408,7 +409,7 @@ async function openInviteDialog() {
   inviteSelection.value = [];
 
   if (inviteableFriends.value.length === 0) {
-    ElMessage.info("你当前没有可邀请入群的好友");
+    notifyInfo("你当前没有可邀请入群的好友");
     return;
   }
 
@@ -432,7 +433,7 @@ async function loadJoinRequests() {
     joinRequests.value = data;
     props.conversation.pendingJoinRequestCount = data.length;
   } catch (error) {
-    ElMessage.error(getErrorMessage(error, "加载加群申请失败"));
+    notifyError(getErrorMessage(error, "加载加群申请失败"));
   } finally {
     joinRequestLoading.value = false;
   }
@@ -447,7 +448,7 @@ async function openJoinRequestDialog() {
 
 async function submitInviteMembers() {
   if (!inviteSelection.value.length) {
-    ElMessage.warning("请选择要邀请的好友");
+    notifyWarning("请选择要邀请的好友");
     return;
   }
 
@@ -458,10 +459,10 @@ async function submitInviteMembers() {
     });
     applyConversationDetail(data);
     emit("update:conversation");
-    ElMessage.success("邀请已发起");
+    notifySuccess("邀请已发起");
     resetInviteDialog();
   } catch (error) {
-    ElMessage.error(getErrorMessage(error, "邀请成员失败"));
+    notifyError(getErrorMessage(error, "邀请成员失败"));
   } finally {
     inviting.value = false;
   }
@@ -476,9 +477,9 @@ async function handleApproveJoinRequest(item: GroupJoinRequest) {
     applyConversationDetail(data);
     emit("update:conversation");
     await loadJoinRequests();
-    ElMessage.success("已通过加群申请");
+    notifySuccess("已通过加群申请");
   } catch (error) {
-    ElMessage.error(getErrorMessage(error, "通过加群申请失败"));
+    notifyError(getErrorMessage(error, "通过加群申请失败"));
   } finally {
     joinRequestHandlingId.value = null;
   }
@@ -502,10 +503,10 @@ async function handleRejectJoinRequest(item: GroupJoinRequest) {
     applyConversationDetail(data);
     emit("update:conversation");
     await loadJoinRequests();
-    ElMessage.success("已拒绝加群申请");
+    notifySuccess("已拒绝加群申请");
   } catch (error) {
     if (error !== "cancel") {
-      ElMessage.error(getErrorMessage(error, "拒绝加群申请失败"));
+      notifyError(getErrorMessage(error, "拒绝加群申请失败"));
     }
   } finally {
     joinRequestHandlingId.value = null;
@@ -530,10 +531,10 @@ async function handleKickMember(member: ConversationMember) {
     const { data } = await kickConversationMember(props.conversation.id, member.userId);
     applyConversationDetail(data);
     emit("update:conversation");
-    ElMessage.success("成员已移出群聊");
+    notifySuccess("成员已移出群聊");
   } catch (error) {
     if (error !== "cancel") {
-      ElMessage.error(getErrorMessage(error, "移出成员失败"));
+      notifyError(getErrorMessage(error, "移出成员失败"));
     }
   } finally {
     kickingUserId.value = null;
@@ -554,7 +555,7 @@ async function confirmMuteMember() {
 
   const targetOption = muteOptions.find((item) => item.value === selectedMuteOptionValue.value);
   if (!targetOption) {
-    ElMessage.warning("请选择禁言时长");
+    notifyWarning("请选择禁言时长");
     return;
   }
 
@@ -566,10 +567,10 @@ async function confirmMuteMember() {
     });
     applyConversationDetail(data);
     emit("update:conversation");
-    ElMessage.success(targetOption.mode === "permanent" ? "已设为永久禁言" : "成员已禁言");
+    notifySuccess(targetOption.mode === "permanent" ? "已设为永久禁言" : "成员已禁言");
     resetMuteDialog();
   } catch (error) {
-    ElMessage.error(getErrorMessage(error, "禁言失败"));
+    notifyError(getErrorMessage(error, "禁言失败"));
   } finally {
     mutingUserId.value = null;
   }
@@ -583,9 +584,9 @@ async function handleUnmuteMember(member: ConversationMember) {
     const { data } = await unmuteConversationMember(props.conversation.id, member.userId);
     applyConversationDetail(data);
     emit("update:conversation");
-    ElMessage.success("已解除禁言");
+    notifySuccess("已解除禁言");
   } catch (error) {
-    ElMessage.error(getErrorMessage(error, "解除禁言失败"));
+    notifyError(getErrorMessage(error, "解除禁言失败"));
   } finally {
     mutingUserId.value = null;
   }
@@ -604,12 +605,12 @@ async function handleDisbandConversation() {
     disbanding.value = true;
     const { data } = await disbandConversation(props.conversation.id);
     applyConversationDetail(data);
-    ElMessage.success("群聊已解散");
+    notifySuccess("群聊已解散");
     emit("update:modelValue", false);
     emit("update:conversation", { clearCurrent: true });
   } catch (error) {
     if (error !== "cancel") {
-      ElMessage.error(getErrorMessage(error, "解散群聊失败"));
+      notifyError(getErrorMessage(error, "解散群聊失败"));
     }
   } finally {
     disbanding.value = false;

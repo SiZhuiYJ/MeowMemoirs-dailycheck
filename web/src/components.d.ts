@@ -44,6 +44,7 @@ declare module 'vue' {
     FilePreview: typeof import('./components/FilePreview/index.vue')['default']
     GlobalIcon: typeof import('./components/GlobalIcon/index.vue')['default']
     MarqueeText: typeof import('./components/Text/MarqueeText.vue')['default']
+    MessageItem: typeof import('./components/NotificationSystem/messageItem.vue')['default']
     MusicPlayer: typeof import('./components/MiniAudioPlayer/components/music-player.vue')['default']
     NotificationSystem: typeof import('./components/NotificationSystem/index.vue')['default']
     ProgressBar: typeof import('./components/ProgressBar/index.vue')['default']

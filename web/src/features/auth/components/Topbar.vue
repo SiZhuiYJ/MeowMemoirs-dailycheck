@@ -277,19 +277,19 @@ async function handleDeactivateConfirm(): Promise<void> {
     <div class="right">
       <!-- 页面导航：首页（课表入口在右上角用户下拉列表里） -->
       <nav class="topbar-nav" aria-label="页面导航">
-        <button type="button" class="topbar-nav-icon" :class="{ 'is-active': isHomeActive }" title="首页"
-          aria-label="首页" :aria-current="isHomeActive ? 'page' : undefined" @click="goToNav('/home')">
+        <button type="button" class="topbar-nav-icon" :class="{ 'is-active': isHomeActive }" title="首页" aria-label="首页"
+          :aria-current="isHomeActive ? 'page' : undefined" @click="goToNav('/home')">
           <component :is="HomeIcon" />
         </button>
+        <button type="button" class="theme-toggle-icon" @click="toggleTheme"
+          :title="theme === 'dark' ? '切换到白昼模式' : '切换到暗夜模式'" :aria-label="theme === 'dark' ? '切换到白昼模式' : '切换到暗夜模式'"
+          :aria-pressed="theme === 'dark'">
+          <component :is="theme === 'dark' ? SunIcon : MoonIcon" />
+        </button>
       </nav>
-      <button type="button" class="theme-toggle-icon" @click="toggleTheme"
-        :title="theme === 'dark' ? '切换到白昼模式' : '切换到暗夜模式'"
-        :aria-label="theme === 'dark' ? '切换到白昼模式' : '切换到暗夜模式'"
-        :aria-pressed="theme === 'dark'">
-        <component :is="theme === 'dark' ? SunIcon : MoonIcon" />
-      </button>
+
       <!-- 用户菜单：与设置页共用 SettingsMenu（标题 + 汉堡 + 展开动画），
-           原来的 el-dropdown 触发器内容放进 #title 插槽，菜单项用 SettingsMenuItem。 -->
+          原来的 el-dropdown 触发器内容放进 #title 插槽，菜单项用 SettingsMenuItem。 -->
       <SettingsMenu v-if="user" class="topbar-user-menu">
         <template #title>
           <span class="user-menu-title">
@@ -414,15 +414,18 @@ async function handleDeactivateConfirm(): Promise<void> {
     </AppDialog>
   </header>
 
-    <!-- 主题色设置 -->
-    <ThemeColorDialog v-model="themeColorDialogVisible" />
+  <!-- 主题色设置 -->
+  <ThemeColorDialog v-model="themeColorDialogVisible" />
 </template>
 
 <style scoped lang="scss">
+@use "@/styles/app-shell" as shell;
+
 .topbar {
   // 用 --header-total-h（--header-h + --safe-top）而不是 --header-h：
-  // 在刘海屏/灵动岛上顶栏要往下让出状态栏区域，
-  // 而各页面的 calc(视口 - 顶栏) 引用同一个变量，两边始终一致。
+  // 在刘海屏/灵动岛上顶栏要往下让出状态栏区域。
+  // 顶栏是悬浮层，页面滚动区不再扣掉它的高度（见 home / schedule 的 wrap-style），
+  // 改为在内容顶部 padding-top: var(--header-total-h) 让位，两边引用同一个变量。
   height: var(--header-total-h);
   width: 100%;
   // 横屏手机刘海在左/右侧，所以左右也要让开安全区。
@@ -430,8 +433,23 @@ async function handleDeactivateConfirm(): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid var(--border-color);
-  background: var(--bg-elevated);
+  // 毛玻璃半透：与聊天页顶部标题栏（.chat-header，同样走 app-shell 的
+  // app-floating-header）共用一份玻璃皮肤 —— 半透明面板色渐变到透明 + 6px 背景模糊。
+  // 起始色取聊天皮肤的半透明面板色 --chat-surface（styles/chat-theme.scss，
+  // 全局定义、随日/夜主题切换），因此两处顶部栏的玻璃质感与透明度完全一致。
+  // 不再画实色底和 1px 分割线：与 .chat-header / 聊天页左侧 .create-box 一样，
+  // 让渐变的透明端直接和下方内容衔接。
+  @include shell.app-glass-skin(var(--chat-surface));
+  // 与聊天页 .left-panel 的「绝对定位玻璃条 + 内容 padding 让位」同一套结构：
+  // 顶栏脱离文档流悬浮在页面之上（定位包含块见 views/main/index.vue 的 .main），
+  // 下面的滚动内容从它底下穿过，backdrop-filter 才能把穿过的内容虚化。
+  // backdrop-filter 同时会创建层叠上下文，所以这里显式给 z-index，
+  // 避免右上角用户菜单的下拉（z-index: 10）被页面内容盖住。
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 10;
 }
 
 .brand {
@@ -442,6 +460,8 @@ async function handleDeactivateConfirm(): Promise<void> {
 .right {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+
   gap: 16px;
 }
 
@@ -483,6 +503,10 @@ async function handleDeactivateConfirm(): Promise<void> {
 @media (max-width: 480px) {
   .brand {
     display: none;
+  }
+
+  .right {
+    width: 100%;
   }
 }
 

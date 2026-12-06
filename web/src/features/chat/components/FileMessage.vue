@@ -128,7 +128,14 @@ const imageDisplayUrl = computed(() => {
   const loadedUrl = sanitizeAssetUrl(previewUrl.value);
   if (loadedUrl) return loadedUrl;
 
-  return sanitizeAssetUrl(fileExtra.value?.fileUrl);
+  // ⚠️ 绝不能把 extra.fileUrl 回退成 <img src>：
+  // 聊天文件接口 /mm/files/chat/{fileKey} 是 [Authorize] 的，只认 Authorization 头，
+  // 而 <img> 标签不会带这个头 → 必然 401。这个 401 会触发 @error 把 hasError 置 true，
+  // 之后即使带 token 的 XHR 已经把 blob 下回来（previewUrl 就绪），
+  // 模板里的 v-if="imageDisplayUrl && !hasError" 也永远显示“图片加载失败”；
+  // 用户点开却能看，因为点击走 openCachedPreview() 直接用了那份已下载的 blob。
+  // 所以这里只允许 blob: / data:（本端已拿到的内容），加载中交给 previewLoading 占位。
+  return '';
 });
 const videoCoverUrl = computed(
   () =>
@@ -236,6 +243,9 @@ function loadInlineMedia() {
       priorityId: props.message?.id,
       onComplete: (blobUrl: string) => {
         if (fileExtra.value?.fileKey !== fileKey) return;
+        // 下载成功就代表这张图本身没问题：清掉此前任何失败态，
+        // 避免“其实已经拿到了 blob，但界面一直停在错误占位”的情况。
+        hasError.value = false;
         previewUrl.value = blobUrl;
         previewLoading.value = false;
         isPrepared.value = true;

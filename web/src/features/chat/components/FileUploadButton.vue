@@ -53,8 +53,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Paperclip } from '@element-plus/icons-vue';
-import { ElMessage } from 'element-plus';
 import { telemetry } from '@/libs/telemetry';
+import { notifyWarning, notifyError } from "@/utils/notification";
 import {
   abortChatFileUploadFlow,
   chatFileFlowStep,
@@ -242,7 +242,7 @@ function flushPending() {
     pendingContextKey = null;
     chatFileFlowStep('file-pending-dropped', { count, reason: 'conversation-changed' }, 'warn');
     abortChatFileUploadFlow('conversation-changed', { count });
-    ElMessage.warning('已切换会话，之前选择的文件未发送');
+    notifyWarning('已切换会话，之前选择的文件未发送');
     return;
   }
 
@@ -343,10 +343,10 @@ async function processFiles(files: File[]) {
     }, failedFiles.length > 0 ? 'warn' : 'info');
 
     invalidFiles.forEach(({ name, error }) => {
-      ElMessage.warning(`${name}: ${error}`);
+      notifyWarning(`${name}: ${error}`);
     });
     failedFiles.forEach(({ name }) => {
-      ElMessage.error(`${name}: 处理失败`);
+      notifyError(`${name}: 处理失败`);
     });
 
     deliver(validFiles);
@@ -361,7 +361,7 @@ async function processFiles(files: File[]) {
       fileCount: files.length,
     });
     abortChatFileUploadFlow('prepare-failed', { fileCount: files.length });
-    ElMessage.error('文件处理失败');
+    notifyError('文件处理失败');
   } finally {
     preparing.value = false;
     try {

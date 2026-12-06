@@ -38,16 +38,15 @@ const showDetailDrawer = ref(false);
 const mobileMode = ref<"card" | "calendar">("card");
 
 /**
- * 滚动区高度 = 真实视口高度 - 顶栏总高度。
+ * 滚动区高度 = 真实视口高度（顶栏是悬浮玻璃条，不再占文档流高度）。
  *
  * 用 --app-h（由 use-device-layout 写入，跟随地址栏与软键盘变化）而不是 100vh：
  * 移动端 100vh 不随地址栏收缩，会把底部内容顶出屏幕；
  * 横屏手机上更明显 —— 视口只有 393 高，误差占比很大。
- * 顶栏用 --header-total-h（含 --safe-top），避免刘海屏上漏算状态栏高度。
+ * 内容顶部用 padding-top 让出 --header-total-h（含 --safe-top），
+ * 初始位置不会被悬浮顶栏盖住，滚动时内容从顶栏底下穿过（见 .dashboard）。
  */
-const scrollWrapStyle = computed(
-  () => "height: calc(var(--app-h) - var(--header-total-h))",
-);
+const scrollWrapStyle = computed(() => "height: var(--app-h)");
 
 onMounted(async () => {
   await plansStore.fetchMyPlans();
@@ -217,7 +216,7 @@ function handleOpenCheckinFromDetail(): void {
 </script>
 
 <template>
-  <el-scrollbar :wrap-style="scrollWrapStyle" view-class="dashboard" class="custom-scrollbar">
+  <el-scrollbar :wrap-style="scrollWrapStyle" view-class="dashboard" style="width: 100%;">
     <DesktopMainView v-model:selected-plan-id="selectedPlanId" v-model:checkin-date="checkinDate"
       :loading="calendarLoading" :get-day-status-class="getDayStatusClass"
       :get-day-status-style="getDayStatusStyle" @create="handleCreatePlan"
@@ -253,10 +252,9 @@ function handleOpenCheckinFromDetail(): void {
   background: var(--bg-color);
   color: var(--text-color);
   align-items: center;
-}
-
-:deep(.custom-scrollbar) {
-  width: 100%;
+  // 悬浮顶栏是绝对定位的毛玻璃条（不占文档流），滚动内容顶部在这里让出它的高度：
+  // 初始位置不被遮住，往下滚时内容从顶栏底下穿过，玻璃的模糊效果才看得见。
+  padding-top: var(--header-total-h);
 }
 
 // 这里原本有一条 scoped 的 `@media (max-width: 768px) { .desktop-only { display: none } }`，

@@ -12,6 +12,7 @@ import {
   feedbackUserLabel,
   formatLocalTime,
 } from "./format";
+import { notifySuccess, notifyWarning } from "@/utils/notification";
 
 /**
  * 管理员视角的「查看意见」：筛选 + 全部反馈列表 + 直接回复。
@@ -229,7 +230,7 @@ function retryLoadMore(): void {
 function applyKeyword(): void {
   const text = keywordInput.value.trim();
   if (text.length > 100) {
-    ElMessage.warning("搜索关键词不能超过 100 个字符");
+    notifyWarning("搜索关键词不能超过 100 个字符");
     return;
   }
   keyword.value = text;
@@ -287,11 +288,11 @@ async function submitReply(item: AdminFeedbackItemDto): Promise<void> {
 
   const text = (replyDrafts[item.id] ?? "").trim();
   if (!text) {
-    ElMessage.warning("请填写回复内容");
+    notifyWarning("请填写回复内容");
     return;
   }
   if (text.length > 2000) {
-    ElMessage.warning("回复内容不能超过 2000 个字符");
+    notifyWarning("回复内容不能超过 2000 个字符");
     return;
   }
 
@@ -321,7 +322,7 @@ async function submitReply(item: AdminFeedbackItemDto): Promise<void> {
     }
 
     editingId.value = null;
-    ElMessage.success("回复成功");
+    notifySuccess("回复成功");
   } catch (err) {
     console.error("[setting/feedback] 回复失败", err);
   } finally {

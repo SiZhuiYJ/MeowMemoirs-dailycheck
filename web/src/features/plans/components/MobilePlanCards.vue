@@ -89,6 +89,7 @@ const showEmptyState = computed(() => plansStore.PlansItems.length === 0);
 
 .mobile-main {
   padding: 12px;
+  width: 100%;
 }
 
 .mobile-card {

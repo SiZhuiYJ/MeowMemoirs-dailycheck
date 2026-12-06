@@ -29,6 +29,9 @@ import Topbar from "@/features/auth/components/Topbar.vue";
   align-items: center;
   justify-content: center;
   flex-direction: column;
+  // 顶栏是悬浮的玻璃条（见 Topbar.vue 的 .topbar），这里作为它的定位包含块；
+  // 页面滚动区因此填满整个视口，内容从顶栏底下穿过时才会被背景模糊虚化。
+  position: relative;
 }
 </style>
 

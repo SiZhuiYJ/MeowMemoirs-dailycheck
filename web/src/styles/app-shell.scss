@@ -81,6 +81,21 @@
   height: 100%;
 }
 
+/**
+ * 毛玻璃半透皮肤：半透明面板色渐变到透明 + 背景模糊。
+ *
+ * 聊天页顶部标题栏（`app-floating-header`）与全局顶栏 `.topbar` 共用这一份实现，
+ * 两处的透明度 / 模糊半径永远一致；`-webkit-` 前缀供旧版 Safari 使用。
+ *
+ * $surface：渐变起始色（通常是半透明面板色）。默认取页面上的 --shell-surface；
+ * 不在 app-shell 页面里的组件（如全局顶栏）可以传入自己主题下的面板色。
+ */
+@mixin app-glass-skin($surface: var(--shell-surface)) {
+  background: linear-gradient($surface, transparent);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
 /** 悬浮顶部栏：绝对定位 + 毛玻璃渐变，内容从下面滚过去。 */
 @mixin app-floating-header {
   position: absolute;
@@ -94,8 +109,7 @@
   justify-content: space-between;
   gap: var(--shell-gap);
   padding: var(--shell-pad);
-  background: linear-gradient(var(--shell-surface), transparent);
-  backdrop-filter: blur(6px);
+  @include app-glass-skin;
 }
 
 /** 悬浮底部操作栏：与聊天输入区 .composer 完全同一套皮肤。 */

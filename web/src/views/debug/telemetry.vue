@@ -4,7 +4,7 @@
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { ElMessage } from 'element-plus';
+import { notifySuccess, notifyWarning } from '@/utils/notification';
 import {
   telemetry,
   type TelemetryEvent,
@@ -445,11 +445,11 @@ async function copyAll() {
   const text = telemetry.exportJson();
   try {
     await navigator.clipboard.writeText(text);
-    ElMessage.success('已复制全部埋点数据');
+    notifySuccess('已复制全部埋点数据');
   } catch {
     // 手机浏览器/非 https 下 clipboard 可能不可用，退化为下载
     download();
-    ElMessage.warning('剪贴板不可用，已改为下载文件');
+    notifyWarning('剪贴板不可用，已改为下载文件');
   }
 }
 
@@ -475,23 +475,23 @@ async function copyFlows() {
   const text = JSON.stringify(uploadFlows.value, null, 2);
   try {
     await navigator.clipboard.writeText(text);
-    ElMessage.success('已复制上传流程');
+    notifySuccess('已复制上传流程');
   } catch {
     downloadText(text, `chat-upload-flows-${Date.now()}.json`);
-    ElMessage.warning('剪贴板不可用，已改为下载文件');
+    notifyWarning('剪贴板不可用，已改为下载文件');
   }
 }
 
 function reportNow() {
   telemetry.flush();
-  ElMessage.success('已提交到服务端（errorLog/client/）');
+  notifySuccess('已提交到服务端（errorLog/client/）');
 }
 
 function clearAll() {
   telemetry.clearEvents();
   telemetry.clearFlows();
   loadEvents();
-  ElMessage.success('已清空本地埋点与上传流程');
+  notifySuccess('已清空本地埋点与上传流程');
 }
 
 function goBack() {

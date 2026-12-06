@@ -24,9 +24,10 @@
   --safe-left: env(safe-area-inset-left, 0px);
 
   // 顶栏占用的总高度 = 视觉高度 + 状态栏/刘海高度。
-  // 所有「视口高度 - 顶栏」的计算都引用这一个变量，
-  // 否则每个页面各自减 var(--header-h) 时会漏掉 --safe-top，
-  // 在刘海屏上滚动区底部会被切掉一条（横屏手机还会多出左右安全区）。
+  // 顶栏是悬浮的毛玻璃条（不占文档流）：页面滚动区高度直接用 --app-h，
+  // 内容顶部再用 padding-top: var(--header-total-h) 让位 —— 两处引用同一个变量，
+  // 否则每个页面各自用 var(--header-h) 时会漏掉 --safe-top，
+  // 在刘海屏上内容会被顶栏盖住一条（横屏手机还会多出左右安全区）。
   --header-total-h: calc(var(--header-h) + var(--safe-top));
 }
 

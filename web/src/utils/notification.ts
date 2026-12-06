@@ -1,25 +1,9 @@
 import type { ComponentPublicInstance } from "vue";
 import { telemetry } from "@/libs/telemetry";
+import type { NotificationOptions } from "@/components/NotificationSystem/types";
 
-// Define the shape of the notification options based on the component's interface
-// We duplicate this interface to avoid hard dependency on the component file for types,
-// but keep it compatible.
-export interface NotificationOptions {
-  content: string;
-  color?: string;
-  duration?: number;
-  closable?: boolean;
-  direction?:
-    | "ltr"
-    | "rtl"
-    | "ttb"
-    | "btt"
-    | "center"
-    | "rtl"
-    | "ripple"
-    | "spotlight"
-    | "fade";
-}
+// 类型统一由通知组件维护，业务侧只从这里取，避免两边 interface 漂移。
+export type { NotificationOptions } from "@/components/NotificationSystem/types";
 
 // Define the shape of the component instance method we need
 interface NotificationInstance extends ComponentPublicInstance {

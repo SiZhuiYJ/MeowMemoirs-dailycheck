@@ -7,6 +7,7 @@ import {
   feedbackStatusTagType,
   formatLocalTime,
 } from "./format";
+import { notifySuccess, notifyWarning } from "@/utils/notification";
 
 /**
  * 普通用户视角的「意见反馈」：上方提交表单，下方「我的反馈」分页列表。
@@ -157,17 +158,17 @@ async function submitFeedback(): Promise<void> {
 
   const text = content.value.trim();
   if (!text) {
-    ElMessage.warning("请填写反馈内容");
+    notifyWarning("请填写反馈内容");
     return;
   }
   if (text.length > 2000) {
-    ElMessage.warning("反馈内容不能超过 2000 个字符");
+    notifyWarning("反馈内容不能超过 2000 个字符");
     return;
   }
 
   const contactText = contact.value.trim();
   if (contactText.length > 128) {
-    ElMessage.warning("联系方式不能超过 128 个字符");
+    notifyWarning("联系方式不能超过 128 个字符");
     return;
   }
 
@@ -178,7 +179,7 @@ async function submitFeedback(): Promise<void> {
       contact: contactText || null,
       app: "web",
     });
-    ElMessage.success("提交成功，感谢您的反馈");
+    notifySuccess("提交成功，感谢您的反馈");
     // 清空表单，并把「我的反馈」刷新回第 1 页（新反馈在列表顶部）
     content.value = "";
     contact.value = "";

@@ -2,6 +2,7 @@ import { reactive } from "vue";
 import http from "@/libs/http/file";
 import { useAuthStore } from "@/features/auth/stores";
 import type { AxiosProgressEvent } from "axios";
+import { notifyError, notifyInfo, notifySuccess } from "@/utils/notification";
 
 interface QueueItem {
     fileKey: string;
@@ -312,7 +313,7 @@ async function downloadAndSaveFile(fileKey: string, fileName: string) {
             const response = await fetch(blobUrl);
             blob = await response.blob();
         } else {
-            ElMessage.info("开始下载...");
+            notifyInfo("开始下载...");
             blob = await downloadWithRetry(url);
         }
 
@@ -332,10 +333,10 @@ async function downloadAndSaveFile(fileKey: string, fileName: string) {
             document.body.removeChild(link);
             setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
         }
-        ElMessage.success("下载成功");
+        notifySuccess("下载成功");
     } catch (error) {
         console.error("Download error:", error);
-        ElMessage.error(`下载失败: ${(error as Error).message}`);
+        notifyError(`下载失败: ${(error as Error).message}`);
     }
 }
 

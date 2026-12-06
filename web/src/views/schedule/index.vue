@@ -37,10 +37,11 @@ import type {
   TimetablePayload,
 } from "@/features/schedule/types";
 
-/** 滚动区高度 = 真实视口高度 - 顶栏总高度（与首页保持一致） */
-const scrollWrapStyle = computed(
-  () => "height: calc(var(--app-h) - var(--header-total-h))",
-);
+/**
+ * 滚动区高度 = 真实视口高度（顶栏是悬浮玻璃条，不再占文档流高度，与首页一致）。
+ * 内容顶部由 .schedule-scroll-view 的 padding-top 让出 --header-total-h。
+ */
+const scrollWrapStyle = computed(() => "height: var(--app-h)");
 
 const {
   schedules,

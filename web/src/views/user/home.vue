@@ -2,7 +2,8 @@
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ArrowLeft, ChatDotRound, CircleCloseFilled, CopyDocument, Refresh, UserFilled } from '@element-plus/icons-vue';
-import { ElMessage, ElMessageBox } from 'element-plus';
+import { ElMessageBox } from 'element-plus';
+import { notifyError, notifyInfo, notifySuccess, notifyWarning } from '@/utils/notification';
 import ProgressiveAvatar from '@/components/ProgressiveAvatar/index.vue';
 import { blockUser, createFriendRequest, unblockUser } from '@/features/chat/api/friends';
 import { getUserProfile } from '@/features/chat/api/users';
@@ -158,14 +159,14 @@ async function handleAddFriend() {
       current.isFriend = true;
       current.hasPendingSentRequest = false;
       current.hasPendingReceivedRequest = false;
-      ElMessage.success('已添加好友');
+      notifySuccess('已添加好友');
     } else {
       friendRequestSent.value = true;
       current.hasPendingSentRequest = true;
-      ElMessage.success('好友申请已发送');
+      notifySuccess('好友申请已发送');
     }
   } catch (error) {
-    ElMessage.error(getErrorMessage(error, '发送好友申请失败'));
+    notifyError(getErrorMessage(error, '发送好友申请失败'));
   } finally {
     friendRequestSending.value = false;
   }
@@ -197,16 +198,16 @@ async function handleToggleBlock() {
     if (isUnblocking) {
       await unblockUser(current.userId);
       current.isBlocked = false;
-      ElMessage.success('已解除拉黑');
+      notifySuccess('已解除拉黑');
     } else {
       await blockUser(current.userId);
       current.isBlocked = true;
       current.hasPendingSentRequest = false;
       current.hasPendingReceivedRequest = false;
-      ElMessage.success('已拉黑，可在「更多 > 黑名单」中解除');
+      notifySuccess('已拉黑，可在「更多 > 黑名单」中解除');
     }
   } catch (error) {
-    ElMessage.error(getErrorMessage(error, isUnblocking ? '解除拉黑失败' : '拉黑失败'));
+    notifyError(getErrorMessage(error, isUnblocking ? '解除拉黑失败' : '拉黑失败'));
   } finally {
     blockSubmitting.value = false;
   }
@@ -263,7 +264,7 @@ function returnToChat() {
 function startChat() {
   const conversationId = profile.value?.directConversationId;
   if (!conversationId) {
-    ElMessage.info('你们还没有单聊会话');
+    notifyInfo('你们还没有单聊会话');
     return;
   }
   void router.push(buildChatConversationRoute(conversationId));
@@ -272,7 +273,7 @@ function startChat() {
 async function copyAccount() {
   const account = profile.value?.userAccount?.trim();
   if (!account) {
-    ElMessage.warning('该用户没有设置账号');
+    notifyWarning('该用户没有设置账号');
     return;
   }
 
@@ -280,10 +281,10 @@ async function copyAccount() {
     // 统一走剪贴板工具：Clipboard API 不可用（例如局域网 http 访问）时
     // 会退回到 textarea + execCommand，不再直接报「复制失败」。
     await copyTextToClipboard(account);
-    ElMessage.success('账号已复制');
+    notifySuccess('账号已复制');
   } catch (error) {
     console.error('复制账号失败:', error);
-    ElMessage.error('复制失败，请手动选择账号');
+    notifyError('复制失败，请手动选择账号');
   }
 }
 </script>

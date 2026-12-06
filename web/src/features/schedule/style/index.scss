@@ -19,7 +19,9 @@
   width: 100%;
   box-sizing: border-box;
   min-height: 100%;
-  padding: 16px 20px calc(16px + var(--safe-bottom));
+  // 顶部让出悬浮的毛玻璃顶栏（绝对定位、不占文档流）：
+  // 初始位置不被遮住，往下滚时内容从顶栏底下穿过，玻璃的模糊效果才看得见。
+  padding: calc(var(--header-total-h) + 16px) 20px calc(16px + var(--safe-bottom));
   background: var(--bg-color);
   color: var(--text-color);
 }
@@ -1355,7 +1357,8 @@
 /* ========== 响应式：≤900px 单栏 + 横向滚动 ========== */
 @media (max-width: 900px) {
   .schedule-scroll-view {
-    padding: 12px 12px calc(12px + var(--safe-bottom));
+    // 顶部仍要让出悬浮顶栏的高度，只压缩左右/底部间距
+    padding: calc(var(--header-total-h) + 12px) 12px calc(12px + var(--safe-bottom));
   }
 
   .schedule-toolbar {
@@ -1410,7 +1413,8 @@
 // 横屏手机等矮视口：压缩行高，尽量让整张课表一屏可见
 html[data-short="true"] {
   .schedule-scroll-view {
-    padding-top: 10px;
+    // 顶部仍要让出悬浮顶栏的高度，只压缩额外留白
+    padding-top: calc(var(--header-total-h) + 10px);
   }
 
   .timetable {

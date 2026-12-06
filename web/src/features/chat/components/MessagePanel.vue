@@ -11,6 +11,7 @@ import {
 } from 'vue';
 import { storeToRefs } from 'pinia';
 import { telemetry } from '@/libs/telemetry';
+import { notifySuccess, notifyError, notifyWarning, notifyInfo } from "@/utils/notification";
 import {
   abortChatFileUploadFlow,
   chatFileFlowStep,
@@ -513,7 +514,7 @@ function handleMessageAvatarContextMenu(payload: {
 function getMessageFileExtraOrWarn(message: MessageSummary) {
   const extra = getMessageFileExtra(message);
   if (!extra?.fileKey) {
-    ElMessage.warning('文件尚未上传完成');
+    notifyWarning('文件尚未上传完成');
     return null;
   }
   return extra;
@@ -537,16 +538,16 @@ async function handleCopyMessageText(message: MessageSummary) {
       : (message.content ?? '');
 
   if (!text.trim()) {
-    ElMessage.warning('这条消息没有可复制的文字');
+    notifyWarning('这条消息没有可复制的文字');
     return;
   }
 
   try {
     await copyTextToClipboard(text);
-    ElMessage.success('文字已复制');
+    notifySuccess('文字已复制');
   } catch (error) {
     console.error('复制文字失败:', error);
-    ElMessage.error(error instanceof Error ? error.message : '复制文字失败');
+    notifyError(error instanceof Error ? error.message : '复制文字失败');
   }
 }
 
@@ -558,17 +559,17 @@ async function handleCopyImageMessage(message: MessageSummary) {
     const blobUrl = await resolveMessageFileBlobUrl(message, extra.fileKey!);
     const result = await copyImageFromUrl(blobUrl);
     if (result === 'image') {
-      ElMessage.success('图片已复制');
+      notifySuccess('图片已复制');
     } else if (result === 'rich-image') {
       // HTTP 局域网没有 Async Clipboard，这里复制的是带图片的 HTML。
       // 粘贴到聊天软件的输入框/富文本编辑器仍是一张图，但不是系统级 image/png。
-      ElMessage.success('图片已复制（HTTP 兼容模式）');
+      notifySuccess('图片已复制（HTTP 兼容模式）');
     } else {
-      ElMessage.success('当前浏览器不支持写入图片，已复制图片地址');
+      notifySuccess('当前浏览器不支持写入图片，已复制图片地址');
     }
   } catch (error) {
     console.error('复制图片失败:', error);
-    ElMessage.error(error instanceof Error ? error.message : '复制图片失败');
+    notifyError(error instanceof Error ? error.message : '复制图片失败');
   }
 }
 
@@ -579,11 +580,11 @@ async function handlePreviewFileMessage(message: MessageSummary) {
 
   const category = getFilePreviewType(extra);
   if (!isPreviewableFileType(category)) {
-    ElMessage.warning('该类型暂不支持在线预览，请下载后查看');
+    notifyWarning('该类型暂不支持在线预览，请下载后查看');
     return;
   }
   if ((extra.fileSize ?? 0) > PREVIEW_SIZE_LIMIT) {
-    ElMessage.warning('文件较大，请下载后查看');
+    notifyWarning('文件较大，请下载后查看');
     return;
   }
 
@@ -602,7 +603,7 @@ async function handlePreviewFileMessage(message: MessageSummary) {
     openGallery(blobUrl);
   } catch (error) {
     console.error('预览文件失败:', error);
-    ElMessage.error('文件预览失败');
+    notifyError('文件预览失败');
   }
 }
 
@@ -617,15 +618,15 @@ async function handleDeleteMessage(message: MessageSummary) {
     const handler = props.deleteMessageHandler;
     if (handler) {
       const succeeded = await handler(message.id);
-      if (succeeded) ElMessage.success('消息已删除（仅自己不可见）');
+      if (succeeded) notifySuccess('消息已删除（仅自己不可见）');
       return;
     }
 
     emit('deleteMessage', message.id);
-    ElMessage.success('消息已删除（仅自己不可见）');
+    notifySuccess('消息已删除（仅自己不可见）');
   } catch (error) {
     console.error('删除消息失败:', error);
-    ElMessage.error('删除消息失败');
+    notifyError('删除消息失败');
   }
 }
 
@@ -707,9 +708,9 @@ async function handleAvatarMenuSelect(key: string) {
 
     try {
       await blockUser(target.userId);
-      ElMessage.success('已拉黑，可在「更多 > 黑名单」中解除');
+      notifySuccess('已拉黑，可在「更多 > 黑名单」中解除');
     } catch (error) {
-      ElMessage.error(
+      notifyError(
         (error as { response?: { data?: { message?: string } } })?.response?.data?.message ||
           '拉黑失败',
       );
@@ -899,7 +900,7 @@ async function jumpToMessage(messageId?: number | null) {
   const target = wrap?.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`) ?? null;
 
   if (!target) {
-    ElMessage.info('原消息不在当前已加载范围内');
+    notifyInfo('原消息不在当前已加载范围内');
     return;
   }
 
@@ -1249,12 +1250,12 @@ function handleDrop(event: DragEvent) {
   resetFileDragState();
 
   if (!currentConversation.value?.id) {
-    ElMessage.warning('请先选择一个会话');
+    notifyWarning('请先选择一个会话');
     return;
   }
 
   if (uploadingFiles.value || props.sending) {
-    ElMessage.warning('正在发送文件，请稍后再试');
+    notifyWarning('正在发送文件，请稍后再试');
     return;
   }
 
@@ -1277,12 +1278,12 @@ function clearDroppedFiles() {
 
 async function confirmDropUpload() {
   if (!currentConversation.value?.id) {
-    ElMessage.warning('请先选择一个会话');
+    notifyWarning('请先选择一个会话');
     return;
   }
 
   if (validDroppedFiles.value.length === 0) {
-    ElMessage.warning('没有可上传的文件');
+    notifyWarning('没有可上传的文件');
     return;
   }
 
@@ -1291,14 +1292,14 @@ async function confirmDropUpload() {
     const { files, invalidFiles, failedFiles } = await prepareFilesForMessageUpload(validDroppedFiles.value);
 
     invalidFiles.forEach(({ name, error }) => {
-      ElMessage.warning(`${name}: ${error}`);
+      notifyWarning(`${name}: ${error}`);
     });
     failedFiles.forEach(({ name }) => {
-      ElMessage.error(`${name}: 处理失败`);
+      notifyError(`${name}: 处理失败`);
     });
 
     if (files.length === 0) {
-      ElMessage.warning('没有可上传的文件');
+      notifyWarning('没有可上传的文件');
       return;
     }
 
@@ -1322,14 +1323,14 @@ async function handleFileSelected(files: File[]) {
   if (!currentConversation.value?.id) {
     chatFileFlowStep('file-rejected', { reason: 'no-conversation', count: files.length }, 'warn');
     abortChatFileUploadFlow('no-conversation', { count: files.length });
-    ElMessage.error('请先选择一个会话');
+    notifyError('请先选择一个会话');
     return;
   }
 
   if (!props.sendMessageHandler) {
     chatFileFlowStep('file-rejected', { reason: 'no-send-handler', count: files.length }, 'error');
     abortChatFileUploadFlow('no-send-handler', { count: files.length });
-    ElMessage.error('发送消息处理器未配置');
+    notifyError('发送消息处理器未配置');
     return;
   }
 
@@ -1471,7 +1472,7 @@ async function handleFileSelected(files: File[]) {
           note: '上传或发送阶段失败',
         });
         console.error(`Failed to upload file ${file.name}:`, error);
-        ElMessage.error(`${file.name}: ${message}`);
+        notifyError(`${file.name}: ${message}`);
       }
     }
 
@@ -1489,9 +1490,9 @@ async function handleFileSelected(files: File[]) {
     finishChatFileUploadFlow(batch, failedCount > 0 ? 'warn' : 'info');
 
     if (successCount > 0 && failedCount === 0) {
-      ElMessage.success(files.length === 1 ? '文件发送成功' : `${successCount} 个文件发送成功`);
+      notifySuccess(files.length === 1 ? '文件发送成功' : `${successCount} 个文件发送成功`);
     } else if (successCount > 0) {
-      ElMessage.warning(`${successCount} 个文件发送成功，${failedCount} 个失败`);
+      notifyWarning(`${successCount} 个文件发送成功，${failedCount} 个失败`);
     }
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -1505,7 +1506,7 @@ async function handleFileSelected(files: File[]) {
     abortChatFileUploadFlow('batch-error', { fileCount: files.length, message });
     telemetry.captureError('file-upload-batch-failed', error, { fileCount: files.length });
     console.error('File upload error:', error);
-    ElMessage.error('文件发送失败');
+    notifyError('文件发送失败');
   } finally {
     telemetry.clearPending('file-upload-batch');
     uploadingFiles.value = false;

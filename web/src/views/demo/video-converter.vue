@@ -154,7 +154,7 @@
 
 <script setup lang="ts">
 import { UploadFilled } from "@element-plus/icons-vue";
-import { ElMessage } from "element-plus";
+import { notifyError, notifySuccess, notifyWarning } from "@/utils/notification";
 import { computed, onBeforeUnmount, ref } from "vue";
 import { extractVideoFrameToWebP } from "@/utils/convertToWebP";
 import {
@@ -293,7 +293,7 @@ function openFilePicker() {
 async function handleSelectedFile(file: File | null | undefined) {
   if (!file) return;
   if (!file.type.startsWith("video/")) {
-    ElMessage.error("请选择视频文件。");
+    notifyError("请选择视频文件。");
     return;
   }
 
@@ -302,7 +302,7 @@ async function handleSelectedFile(file: File | null | undefined) {
   } catch (error) {
     const message = normalizeErrorMessage(error);
     lastErrorMessage.value = message;
-    ElMessage.error(message);
+    notifyError(message);
   }
 }
 
@@ -372,12 +372,12 @@ function syncFromSource(action: SyncAction) {
 
 async function startConvert() {
   if (!sourceFile.value) {
-    ElMessage.warning("请先选择一个视频文件。");
+    notifyWarning("请先选择一个视频文件。");
     return;
   }
 
   if (!canConvert) {
-    ElMessage.error("当前浏览器环境不支持 ffmpeg.wasm 转码。");
+    notifyError("当前浏览器环境不支持 ffmpeg.wasm 转码。");
     return;
   }
 
@@ -414,17 +414,17 @@ async function startConvert() {
     } catch (coverError) {
       const message = `WebP 封面提取失败: ${normalizeErrorMessage(coverError)}`;
       console.error(message, coverError);
-      ElMessage.warning(message);
+      notifyWarning(message);
     }
 
     progress.value = 100;
-    ElMessage.success("视频已转换为 WebM。");
+    notifySuccess("视频已转换为 WebM。");
   } catch (error) {
     console.error("Video conversion failed:", error);
     const message = normalizeErrorMessage(error);
     lastErrorMessage.value = message;
     progress.value = 0;
-    ElMessage.error(message);
+    notifyError(message);
   } finally {
     converting.value = false;
   }

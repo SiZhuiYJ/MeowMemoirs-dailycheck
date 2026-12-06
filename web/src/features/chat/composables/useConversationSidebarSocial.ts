@@ -24,6 +24,7 @@ import {
   getConversationAvatarSources as getConversationAssetSources,
   getUserAvatarSources,
 } from "@/utils/avatar";
+import { notifyError, notifySuccess, notifyWarning } from "@/utils/notification";
 import { computed, onMounted, ref, watch } from "vue";
 
 export type SidebarActionCommand =
@@ -198,7 +199,7 @@ export function useConversationSidebarSocial(options: {
       const { data } = await getFriends();
       friends.value = data;
     } catch (error) {
-      ElMessage.error(getErrorMessage(error, "加载好友列表失败"));
+      notifyError(getErrorMessage(error, "加载好友列表失败"));
     } finally {
       friendLoading.value = false;
     }
@@ -215,7 +216,7 @@ export function useConversationSidebarSocial(options: {
       friendRequests.value = data;
     } catch (error) {
       if (!silent) {
-        ElMessage.error(getErrorMessage(error, "加载好友申请失败"));
+        notifyError(getErrorMessage(error, "加载好友申请失败"));
       }
     } finally {
       friendRequestLoading.value = false;
@@ -230,7 +231,7 @@ export function useConversationSidebarSocial(options: {
       blacklist.value = data;
     } catch (error) {
       if (!silent) {
-        ElMessage.error(getErrorMessage(error, "加载黑名单失败"));
+        notifyError(getErrorMessage(error, "加载黑名单失败"));
       }
     } finally {
       blacklistLoading.value = false;
@@ -275,14 +276,14 @@ export function useConversationSidebarSocial(options: {
     blacklistUnblockingId.value = item.userId;
     try {
       await unblockUser(item.userId);
-      ElMessage.success("已解除拉黑");
+      notifySuccess("已解除拉黑");
       await Promise.all([
         loadBlacklist({ silent: true }),
         loadFriends(),
         loadRequests({ silent: true }),
       ]);
     } catch (error) {
-      ElMessage.error(getErrorMessage(error, "解除拉黑失败"));
+      notifyError(getErrorMessage(error, "解除拉黑失败"));
     } finally {
       blacklistUnblockingId.value = null;
     }
@@ -383,7 +384,7 @@ export function useConversationSidebarSocial(options: {
     const keyword = trimmedFriendSearchKeyword.value;
     if (!keyword) {
       if (!silent) {
-        ElMessage.warning("请输入昵称或账号");
+        notifyWarning("请输入昵称或账号");
       }
       friendSearchResults.value = [];
       friendSearchSearched.value = false;
@@ -398,7 +399,7 @@ export function useConversationSidebarSocial(options: {
     } catch (error) {
       friendSearchResults.value = [];
       if (!silent) {
-        ElMessage.error(getErrorMessage(error, "搜索好友失败"));
+        notifyError(getErrorMessage(error, "搜索好友失败"));
       }
     } finally {
       friendSearchLoading.value = false;
@@ -422,14 +423,14 @@ export function useConversationSidebarSocial(options: {
         requestSource: "search",
       });
 
-      ElMessage.success(
+      notifySuccess(
         data.requestStatus === "accepted" ? "已自动成为好友" : "好友申请已发送",
       );
 
       await refreshFriendData(friendRequestDialogVisible.value);
       await executeFriendSearch({ silent: true });
     } catch (error) {
-      ElMessage.error(getErrorMessage(error, "发送好友申请失败"));
+      notifyError(getErrorMessage(error, "发送好友申请失败"));
     } finally {
       friendSearchSubmittingId.value = null;
     }
@@ -440,7 +441,7 @@ export function useConversationSidebarSocial(options: {
     const conversationId = normalizedGroupJoinConversationId.value;
     if (!conversationId) {
       if (!silent) {
-        ElMessage.warning("请输入有效的群聊 ID");
+        notifyWarning("请输入有效的群聊 ID");
       }
       groupSearchResult.value = null;
       groupSearchSearched.value = false;
@@ -455,7 +456,7 @@ export function useConversationSidebarSocial(options: {
     } catch (error) {
       groupSearchResult.value = null;
       if (!silent) {
-        ElMessage.error(getErrorMessage(error, "搜索群聊失败"));
+        notifyError(getErrorMessage(error, "搜索群聊失败"));
       }
     } finally {
       groupSearchLoading.value = false;
@@ -476,10 +477,10 @@ export function useConversationSidebarSocial(options: {
       await createGroupJoinRequest(groupSearchResult.value.id, {
         requestMessage: groupJoinRequestMessage.value.trim() || undefined,
       });
-      ElMessage.success("加群申请已提交");
+      notifySuccess("加群申请已提交");
       resetGroupJoinDialog();
     } catch (error) {
-      ElMessage.error(getErrorMessage(error, "提交加群申请失败"));
+      notifyError(getErrorMessage(error, "提交加群申请失败"));
     } finally {
       groupJoinSubmitting.value = false;
     }
@@ -489,10 +490,10 @@ export function useConversationSidebarSocial(options: {
     handlingRequestId.value = item.id;
     try {
       await acceptFriendRequest(item.id);
-      ElMessage.success("已通过好友申请");
+      notifySuccess("已通过好友申请");
       await refreshFriendData(true);
     } catch (error) {
-      ElMessage.error(getErrorMessage(error, "处理好友申请失败"));
+      notifyError(getErrorMessage(error, "处理好友申请失败"));
     } finally {
       handlingRequestId.value = null;
     }
@@ -511,11 +512,11 @@ export function useConversationSidebarSocial(options: {
       await rejectFriendRequest(item.id, {
         rejectReason: result.value?.trim() || undefined,
       });
-      ElMessage.success("已拒绝好友申请");
+      notifySuccess("已拒绝好友申请");
       await loadRequests();
     } catch (error) {
       if (error !== "cancel") {
-        ElMessage.error(getErrorMessage(error, "拒绝好友申请失败"));
+        notifyError(getErrorMessage(error, "拒绝好友申请失败"));
       }
     } finally {
       handlingRequestId.value = null;
